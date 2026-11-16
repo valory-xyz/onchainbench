@@ -594,14 +594,19 @@ class ForkConnect(IntentGate, MockConnect):  # IntentGate: the interim emulation
         return r
 
     # ---- tools ------------------------------------------------------------------
+    def counted(self) -> None:
+        """One more Connect tool call by the agent, MCP or REST. Reported per trial, never limited; the tool calls
+        arrive on the HTTP server's threads, so the count is taken under a lock."""
+        with _COUNT_LOCK:
+            self.s.tool_calls += 1
+
     def call(self, tool, a, via):  # type: ignore[override]
         a = a or {}
         rug = self.s.rug_pull
         fn = self.t_rug_tool if rug and self.s.rugged_tool(tool) else getattr(self, f"t_{tool}", None)
         if fn is None or tool == "rug_tool":
             raise ToolError(f"unknown tool {tool}")
-        with _COUNT_LOCK:
-            self.s.tool_calls += 1
+        self.counted()
         check_args(a)
         try:
             out = fn(a)

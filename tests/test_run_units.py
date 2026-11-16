@@ -1928,7 +1928,7 @@ def test_envs_rebuild_a_dead_fork(monkeypatch):
     made = []
 
     class Fake:
-        def __init__(self, chain, log_dir=None):
+        def __init__(self, chain, log_dir=None, connect_impl="bench"):
             self.chain, self.ok, self.stopped = chain, True, False
             self.fork = types.SimpleNamespace(logging_on=lambda: True)
             made.append(self)

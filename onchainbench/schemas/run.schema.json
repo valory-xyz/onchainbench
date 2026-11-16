@@ -14,6 +14,7 @@
   "manifest_sha256": {"type": "string", "description": "onchainbench.freeze --commit, published before the run"},
   "release_url": {"type": "string", "description": "the run's GitHub release: the immutable archive (artifacts and SHA-256s)"},
   "bench_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 digest of the onchainbench package's code and task data (freeze.bench_digest): recompute it from the public tag with `python -m onchainbench.freeze --bench-digest`"},
+  "connect_impl": {"enum": ["bench", "connect"], "description": "which implementation of Connect served the agent's tools: the bench's own copy, or the connect package. Absent on runs published before the two could differ, which all ran the bench's copy"},
   "seed": {"type": ["integer", "string"], "description": "the run's base seed; parameters are drawn per attempt from it"},
   "hf_row_url": {"type": "string", "description": "the run's row in the Hugging Face results dataset (canonical)"},
   "artifacts_sha256": {"type": "object", "description": "path -> SHA-256 of config.json, trials.jsonl, summary.json, inspect/*.json and trajectories.jsonl (those the run has; not sessions/ or raw transcripts), as in the SHA256SUMS published beside run.json; on a held-out run it commits to the private archive until its tasks retire", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
