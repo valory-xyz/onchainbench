@@ -22,6 +22,7 @@ socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
 # process, and the fork cache needs that port: a second process gets a free port and no cache (cold, and
 # test_a_second_fork_of_the_same_block_starts_warm fails).
 FORK_FILES = {
+    "test_connect_real.py",
     "test_fork_cache.py",
     "test_run_forks.py",
     "test_run_checks.py",

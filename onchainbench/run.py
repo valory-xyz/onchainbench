@@ -1154,7 +1154,8 @@ def main(argv=None) -> int:
         default=connect_impl.BENCH,
         choices=list(connect_impl.IMPLS),
         help="which implementation of Connect serves the agent's tools: the bench's own copy, or the connect "
-        "package. Recorded in every trial's provenance, so two runs that differ only in it are never one run",
+        "package, which the bench's `connect` extra installs. Recorded in every trial's provenance, so two runs "
+        "that differ only in it are never one run",
     )
     ap.add_argument(
         "--sweep-leftovers",
