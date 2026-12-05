@@ -148,7 +148,9 @@ def test_every_trial_is_stamped_and_fill_refuses_other_versions(tmp_path, monkey
     monkeypatch.setattr(R, "trial", trial)
     forks = {"gnosis": {"anvil/v1.9.0"}}  # each fork's build, written to config.json at the end
     monkeypatch.setattr(
-        R, "Envs", lambda out: types.SimpleNamespace(stop=lambda: None, restarts=0, client_versions=forks)
+        R,
+        "Envs",
+        lambda out, impl: types.SimpleNamespace(stop=lambda: None, restarts=0, client_versions=forks, impl=impl),
     )
     monkeypatch.setattr(R, "anvil_version", lambda: "anvil/v1.9.0")
     assert R.main(["--arms", "oracle", "--tasks", task.id, "--run", "prev"]) == 0
@@ -160,10 +162,12 @@ def test_every_trial_is_stamped_and_fill_refuses_other_versions(tmp_path, monkey
         "bench_digest": "code-1",
         "manifest_sha256": None,
         "anvil": "anvil/v1.9.0",  # the trial's fork's build, the run's when the trial had no fork
+        "connect_impl": "bench",  # which implementation of Connect served the agent
         "agent_digest": None,
         "price": None,
         "harness_version": None,  # the version probe is stubbed in tests
     }
+    assert cfg["connect_impl"] == "bench"
     # --fill from the same versions keeps the trial
     assert R.main(["--arms", "oracle", "--tasks", task.id, "--run", "again", "--fill", "prev"]) == 0
     assert "keeping 1 trials, running 0" in capsys.readouterr().out
@@ -178,6 +182,26 @@ def test_every_trial_is_stamped_and_fill_refuses_other_versions(tmp_path, monkey
     monkeypatch.setattr(R, "anvil_version", lambda: "anvil/v1.10.0")
     assert R.main(["--arms", "oracle", "--tasks", task.id, "--run", "anvil", "--fill", "prev"]) == 2
     assert 'anvil: "anvil/v1.10.0" in this run; "anvil/v1.9.0" in prev' in capsys.readouterr().out
+
+
+def test_runs_against_different_connect_implementations_are_never_one_run(tmp_path, monkeypatch):
+    """The bench digest hashes files, not flags, so without this two runs of one commit that differ only in which
+    implementation of Connect served the agent would carry the same provenance and merge into one."""
+    monkeypatch.setattr("onchainbench.stats.summarize", lambda rs: {})
+    stamp = {"bench_digest": "code-1", "manifest_sha256": "m-c", "agent_digest": "d", "price": None}
+
+    def shard(name, task, impl):
+        rows = [_row(task, True, provenance={**stamp, "connect_impl": impl})]
+        return _shard(tmp_path, name, rows, **_cfg("d", "c"), connect_impl=impl)
+
+    bench, connect = shard("leg-bench", "t1", "bench"), shard("leg-connect", "t2", "connect")
+    with pytest.raises(merge.MergeError, match='connect_impl: "bench" in leg-bench; "connect" in leg-connect'):
+        merge.merge(tmp_path / "o1", [bench, connect])
+    assert merge.merge(tmp_path / "o2", [bench, shard("more-bench", "t3", "bench")])["trials"] == 2
+    # a record stamped before the flag existed ran the bench's own copy, the only one there was
+    old = _shard(tmp_path, "old", [_row("t4", True, provenance=stamp)], **_cfg("d", "c"))
+    assert R.trial_provenance(_row("t5", True, provenance=stamp), {})["connect_impl"] == "bench"
+    assert merge.merge(tmp_path / "o3", [bench, old])["trials"] == 2
 
 
 def test_merge_compares_the_bench_digest_and_refuses_records_without_one(tmp_path, monkeypatch):

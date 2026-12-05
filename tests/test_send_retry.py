@@ -356,7 +356,8 @@ def test_connect_marks_a_send_with_an_unknown_outcome_for_the_runner():
         drop_first_response=set(),
         fork=types.SimpleNamespace(rpc=types.SimpleNamespace(raw=unknown)),
     )
-    me = types.SimpleNamespace(s=s, t_safe_transaction=unknown, checkpoint=lambda: None, _log=lambda e: None)
+    me = FC.ForkConnect.__new__(FC.ForkConnect)  # the tool call's own counting and locking, over the state above
+    me.s, me.t_safe_transaction, me.checkpoint, me._log = s, unknown, lambda: None, lambda e: None
     with pytest.raises(SendOutcomeUnknown):
         FC.ForkConnect.call(me, "safe_transaction", {}, "mcp")
     with pytest.raises(SendOutcomeUnknown):

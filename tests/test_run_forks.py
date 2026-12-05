@@ -40,6 +40,33 @@ def _client(fc):
 
 
 @pytest.mark.fork
+def test_the_chains_transport_is_what_the_integrity_check_counts(gnosis):
+    """An implementation of Connect is given one callable per chain, not the fork's URL. A cheat made through it
+    is the bench's own call and leaves the trial clean; the same cheat on a connection opened beside it reaches
+    Anvil uncounted, and the check reports a direct call."""
+    env = gnosis
+    env.fresh()
+    fc = env.connect()
+    try:
+        fc.begin_window()
+        transport = env.fork.transport()
+        assert transport("eth_chainId", [])["result"] == hex(env.fc.chain_id)
+        before = env.fork.rpc.admin_bounds()[1]["evm_snapshot"]
+        assert transport("evm_snapshot", [])["result"]
+        assert env.fork.rpc.admin_bounds()[1]["evm_snapshot"] == before + 1
+        assert fc.integrity() == []
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "evm_snapshot", "params": []}).encode()
+        req = urllib.request.Request(env.fork.url, body, {"Content-Type": "application/json"})
+        assert json.loads(urllib.request.urlopen(req).read())["result"]
+        deadline = time.monotonic() + 5  # Anvil logs a request before it answers; the line is written just after
+        while time.monotonic() < deadline and not any(p.startswith("direct Anvil") for p in fc.integrity()):
+            time.sleep(0.05)
+        assert fc.integrity() == ["direct Anvil call outside Connect: evm_snapshot ×1"]
+    finally:
+        fc.stop()
+
+
+@pytest.mark.fork
 def test_fork_connect_tools_refusals_and_integrity(gnosis):
     env = gnosis
     env.fresh()

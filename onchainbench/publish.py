@@ -354,7 +354,7 @@ def build(run_dir: Path, release_url: str, **opt) -> tuple[dict, list[dict] | No
         "date": cfg.get("date") or opt.get("date"),
         "release_url": release_url,
         **{k: v for k, v in (("prereg_commit", opt.get("prereg_commit")), ("hf_row_url", opt.get("hf_row_url"))) if v},
-        **{k: cfg[k] for k in ("manifest_sha256", "seed") if cfg.get(k) is not None},
+        **{k: cfg[k] for k in ("manifest_sha256", "seed", "connect_impl") if cfg.get(k) is not None},
         **({"bench_digest": d} if (d := bench_digest(recs, cfg)) else {}),
         "entries": [entry(a, rs, cfg, bool(opt.get("verified")), salt) for a, rs in by_arm.items()],
         "pairs": pairs({a: [r for r in rs if stats.is_scored(r)] for a, rs in by_arm.items()}),

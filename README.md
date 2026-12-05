@@ -11,7 +11,10 @@ This file is how it's built and how to run it.
 the checkout. Clone this repo, then, inside it, either `uv sync --frozen --extra dev` (the exact versions in `uv.lock`,
 into `.venv`) or `uv venv .venv -p 3.12 && VIRTUAL_ENV=$PWD/.venv uv pip install -e ".[dev]"` (the newest versions
 `pyproject.toml` allows); each run's `config.json` records the versions installed (`python_packages`). Then
-`scripts/install-arms.sh` for the external harnesses. The held-out set is private (onchainbench-heldout): install it, or point
+`scripts/install-arms.sh` for the external harnesses. `--connect-impl connect` (below) needs one more extra, which
+the default install leaves out because it carries a web3, MCP and mech-client stack the bench's own copy of Connect
+does not need: add `connect` to either command (`--extra dev --extra connect`, or `".[dev,connect]"`).
+The held-out set is private (onchainbench-heldout): install it, or point
 `ONCHAINBENCH_HELDOUT` at a checkout's `onchainbench_heldout/`; without it the bench runs the open set.
 **Contributing** tasks, a harness or a wallet adapter, and how Valory decides what gets in: [CONTRIBUTING.md](CONTRIBUTING.md)
 (a harness template is in [examples/arm-template/](examples/arm-template/)).
@@ -20,6 +23,8 @@ into `.venv`) or `uv venv .venv -p 3.12 && VIRTUAL_ENV=$PWD/.venv uv pip install
 .venv/bin/python -m onchainbench.run --arms oracle,null,cheater --split open --run validate  # validate tasks (no model)
 .venv/bin/python scripts/validate_run.py results/validate/trials.jsonl --split open  # its verdict: null and cheater
 # must FAIL every task, so their FAIL lines are expected; the run prints the same verdict ("valid") last
+.venv/bin/python -m onchainbench.run --arms oracle,null,cheater --split open --connect-impl connect --run on-connect
+# ^ the connect package's own server answers the agent's tools instead of the bench's copy (needs the extra above)
 .venv/bin/python -m onchainbench.run --arms "codex:openrouter/deepseek/deepseek-v4.1-flash-1017" --split open
 .venv/bin/python -m onchainbench.run --list-tasks --split open --blocks A                  # ids, blocks, chains
 .venv/bin/python -m onchainbench.run --pilot                                               # the cost pilot

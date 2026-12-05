@@ -798,6 +798,15 @@ class Fork:
             release_relay(self.relay)  # stopped with the chain's last fork in this process
             self.relay = None
 
+    # ---- the chain's one transport ----
+    def transport(self):
+        """The callable an implementation of Connect is given to reach this chain: one JSON-RPC call, counted.
+
+        Every call made through it goes through this fork's own client, so `Rpc.admin_calls` covers it and the
+        integrity check's comparison with Anvil's request log (`surplus_calls`) does not read it as a call made
+        outside Connect. A connection opened on the fork's URL instead is uncounted and fails the trial."""
+        return self.rpc.raw
+
     # ---- Anvil's log: admin calls (the integrity check) ----
     def log_offset(self) -> int:
         """The log's size, from the harness's own handle on the file Anvil writes (not its path, which an agent can

@@ -148,7 +148,7 @@ def test_a_fork_whose_log_went_silent_is_rebuilt_on_the_same_slot(monkeypatch):
     made = []
 
     class Env:
-        def __init__(self, chain, log_dir):
+        def __init__(self, chain, log_dir, connect_impl):
             self.fork = types.SimpleNamespace(logging_on=lambda: self.logs, client_version="anvil/v1.9.0")
             self.logs = True
             made.append(self)

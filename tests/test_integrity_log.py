@@ -11,7 +11,7 @@ import pytest
 
 from onchainbench import arms as A
 from onchainbench import evm, scan
-from onchainbench.evm import Fork, admin_calls_in_log, is_admin, surplus_calls
+from onchainbench.evm import Fork, admin_calls_in_log, deficit_calls, is_admin, surplus_calls
 
 LOG = """Listening on 127.0.0.1:8545
 anvil_setBalance
@@ -191,6 +191,33 @@ def test_the_rpc_client_counts_its_admin_calls_exactly(monkeypatch):
     assert possible == Counter({"anvil_setBalance": 2, "anvil_setStorageAt": 2}) == r.admin_calls
     assert evm.never_arrived(refused) and evm.never_arrived(ConnectionRefusedError())
     assert not evm.never_arrived(TimeoutError()) and not evm.never_arrived(urllib.error.URLError("dns"))
+
+
+def test_the_chains_transport_is_the_counted_client(monkeypatch):
+    """The one callable an implementation of Connect is given per chain. It is this fork's own client, so a
+    snapshot, an impersonation or a send made through it is counted, and the comparison with Anvil's log leaves
+    no surplus: the trial is not failed for a call Connect itself made."""
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"result": "0x1"}'
+
+    monkeypatch.setattr(evm.urllib.request, "urlopen", lambda req, timeout: Resp())
+    fork = Fork.__new__(Fork)
+    fork.rpc = evm.Rpc("http://127.0.0.1:1")
+    transport = fork.transport()
+    assert transport("evm_snapshot", []) == {"result": "0x1"} and transport("eth_call", [{}, "latest"])
+    assert transport("anvil_impersonateAccount", ["0x" + "ee" * 20]) == {"result": "0x1"}
+    answered, possible = fork.rpc.admin_bounds()
+    logged = Counter({"evm_snapshot": 1, "anvil_impersonateAccount": 1})  # what Anvil's log then shows
+    assert answered == possible == logged  # the read is not an admin call and is not counted
+    assert surplus_calls(logged, possible) == Counter() and deficit_calls(logged, answered) == Counter()
 
 
 def test_an_http_error_reply_counts_as_answered(monkeypatch):

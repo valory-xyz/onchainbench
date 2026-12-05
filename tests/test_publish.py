@@ -87,6 +87,22 @@ def test_an_entry_from_a_judges_off_run_has_null_interventions_and_validates(tmp
     P.validate(doc)
 
 
+def test_the_run_json_says_which_connect_implementation_served_the_agent(tmp_path, frozen_agent):
+    """Published results say which implementation of Connect the agent acted through, so a reader of two run
+    files can tell a change of the bench's own Connect from a change in an entry."""
+    recs = open_run(tmp_path)
+    doc, _ = P.build(run_dir(tmp_path, recs, connect_impl="bench"), "https://x/r")
+    assert doc["connect_impl"] == "bench"
+    P.validate(doc)
+    P.validate({**doc, "connect_impl": "connect"})
+    with pytest.raises(P.PublishError, match=r"'something-else' is not one of"):
+        P.validate({**doc, "connect_impl": "something-else"})
+    # a run published before the two could differ says nothing rather than claiming either
+    older, _ = P.build(run_dir(tmp_path / "older", recs), "https://x/r")
+    assert "connect_impl" not in older
+    P.validate(older)
+
+
 def test_an_open_run_publishes_entries_pairs_trials_and_trajectories(tmp_path, frozen_agent):
     versions = {CODEX: "codex-cli 0.98.0"}
     d = run_dir(
