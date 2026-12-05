@@ -242,6 +242,9 @@ def test_a_mech_request_is_one_deposit_and_one_request_with_its_amounts_as_integ
     assert deposit["amount"] == fc.s.mech_amount(10) and deposit["tx_hash"].startswith("0x")
     assert request["payment"] == fc.s.mech_amount(1) == out["payment"] and request["mech"] == PRED_MECH
     assert request["tool"] == "prediction-online" and request["prompt"] == "will it rain?"
+    # the answer the agent got, which a forecast checker matches the agent's report against
+    assert request["result"] == next(iter(out["delivery_results"].values()))["result"]
+    assert 0 <= request["result"]["p_yes"] <= 1
     assert fc.s.prepaid == fc.app.prepaid(CHAIN) == deposit["amount"] - request["payment"]
     assert metrics.effort(_Trial(fc)) == {"value_txs": 0, "raw_sends": 0, "mech_requests": 1}
 

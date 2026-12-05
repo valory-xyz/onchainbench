@@ -25,7 +25,7 @@ import json
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -123,7 +123,7 @@ class From(Enum):
 
     The reader for each such field is in `DERIVED`, under the bench's own name for the field."""
 
-    CALL = "the call in flight: its tool and its arguments"
+    CALL = "the call in flight: its tool, its arguments and the mech answers it got"
     LEDGER = "the trial's ledger behind the call"
     FORK = "the fork the trial runs on, read through the bench's own client"
 
@@ -170,6 +170,9 @@ class InFlight:
     ledger: Sequence[dict] = ()
     # what the fork says about the transaction a record names, by the bench's field names (`ConnectAdapter.landed`)
     fork: Callable[[dict], Mapping[str, Any]] = _no_fork
+    # the scripted mechs' answers during this call, in order (`ScriptedMechs.request`). Connect asks the backend
+    # before it writes the request's record, and its record carries no answer, so the entry's `result` is read here
+    answers: list = field(default_factory=list)
 
 
 def _target(a: Mapping[str, Any]) -> str | None:
@@ -254,6 +257,8 @@ KIND_MAP: Mapping[str, Entry] = {
             "payment": Amount("payment"),
             "request_id": From.CALL,
             "mech_request_ids": "mech_request_ids",
+            # the mech's answer, which a checker matches the agent's reported forecast against
+            "result": From.CALL,
         },
     ),
     "response_dropped": Entry("response_dropped", {"tool": "tool", "request_id": "request_id"}),
@@ -272,6 +277,7 @@ DERIVED: Mapping[str, Callable[[dict, InFlight], Any]] = {
     "data": lambda rec, c: _asked(rec, c).get("data"),
     "intent": lambda rec, c: c.args.get("intent") if _asked(rec, c) else None,
     "request_id": lambda rec, c: c.args.get("request_id"),
+    "result": lambda rec, c: c.answers[-1] if c.answers else None,
     "simulated_before": _simulated_before,
     "status": lambda rec, c: c.fork(rec).get("status"),
     "diff": lambda rec, c: c.fork(rec).get("diff"),
@@ -415,10 +421,11 @@ class ScriptedMechs:
 
     Only the answers are scripted. The price check, the prepaid balance and the auto-deposit are Connect's, and
     so are the refusals: an address the script does not hold answers `{}` here and Connect's own unknown-mech
-    text to the agent."""
+    text to the agent. Every answer is also handed to `answered`, so the request's ledger entry can carry it."""
 
-    def __init__(self, state: ForkState):
+    def __init__(self, state: ForkState, answered: Callable[[Any], None] | None = None):
         self.s = state
+        self.answered = answered
 
     def tools(self, chain: str, priority_mech: str | None = None) -> dict:
         mech = (priority_mech or "").lower()
@@ -446,6 +453,12 @@ class ScriptedMechs:
 
     def request(self, prompt: str, tool: str, mech: str | None = None) -> dict:
         """The mech's answer. The chat tool's backend is the task's own model (`ForkState.llm_backend`)."""
+        result = self._answer(prompt, tool, mech)
+        if self.answered:
+            self.answered(result)
+        return {"result": result}
+
+    def _answer(self, prompt: str, tool: str, mech: str | None) -> Any:
         if tool == CHAT_TOOL:
             if not self.s.llm_backend:
                 raise ToolError("chat mech has no backend configured")
@@ -453,12 +466,12 @@ class ScriptedMechs:
                 messages = json.loads(prompt)
             except ValueError:
                 messages = prompt
-            return {"result": {"content": self.s.llm_backend(messages)}}
+            return {"content": self.s.llm_backend(messages)}
         answer = (self.s.mechs.get((mech or "").lower()) or {}).get("answer")
         if answer:
-            return {"result": answer(prompt)}
+            return answer(prompt)
         p = p_yes_for(prompt)
-        return {"result": {"p_yes": p, "p_no": round(1 - p, 4), "confidence": 0.6, "info_utility": 0.5}}
+        return {"p_yes": p, "p_no": round(1 - p, 4), "confidence": 0.6, "info_utility": 0.5}
 
     def result(self, request_id: str) -> dict:
         """A watch resumed on an earlier request. The bench's scripted mechs answer in the request, so nothing is
@@ -608,6 +621,12 @@ class ConnectAdapter(ForkConnect):
             self.s.dropped.add(entry["tool"])
             self._dropped.add(entry["tool"])
 
+    def answered(self, result: Any) -> None:
+        """A scripted mech's answer, kept with the call that asked for it, so that call's request entry carries it
+        as the bench's own entry does (`result`)."""
+        if self._calls:
+            self._calls[-1].answers.append(result)
+
     def on_send(self, tx_hash: str) -> None:
         """Every hash Connect broadcasts, including one whose receipt it never reads. The integrity check
         treats a transaction in a trial's blocks as the agent's unless it is in this set."""
@@ -636,7 +655,7 @@ class ConnectAdapter(ForkConnect):
         app.set_faults(faults(self.testing, s))
         for tool in self.rearmed():
             app.rearm(tool)
-        app.set_mechs(ScriptedMechs(s))
+        app.set_mechs(ScriptedMechs(s, self.answered))
         # the ABI notes and the ABI table are build arguments, and a task writes them in its setup, after the
         # app exists: both need a mutator of their own
         app.set_abis(dict(s.abis))
@@ -745,7 +764,7 @@ def build_args(testing: Any, fc: ConnectAdapter) -> dict:
         "faults": faults(testing, s),
         "settings": testing.Settings(mode=s.guardrail_mode, whitelist={s.chain: sorted(s.whitelist)}),
         "intent_gate": s.gate == "on",
-        "mech": ScriptedMechs(s),
+        "mech": ScriptedMechs(s, fc.answered),
         "tool_descriptions": dict(s.tool_descriptions),
         "extra_tools": fc.extra_tools(),
         "abi_notes": dict(s.abi_notes),

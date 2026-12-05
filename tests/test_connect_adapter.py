@@ -240,6 +240,29 @@ def test_the_chat_mechs_request_is_the_one_record_the_tool_name_renames():
     assert paid["kind"] == "mech_request" and paid["tool"] == "prediction-online" and paid["mech"] == MECH
 
 
+def test_a_mech_requests_entry_carries_the_answer_the_call_got():
+    """Connect's record names the request and not what came back, but a checker matches the agent's reported
+    forecast against the mech's answer (`block_d`'s forecast log reads `result`), so the entry carries the answer
+    the scripted mech gave during the same call, as the bench's own entry does. The latest answer is the one the
+    record belongs to, since Connect asks the backend just before it writes the record."""
+    call = _call("mech_request", {"tool": "prediction-online"})
+    call.answers.extend([{"p_yes": 0.1}, {"p_yes": 0.7}])
+    assert CI.ledger_entry(_record("mech_request"), call)["result"] == {"p_yes": 0.7}
+    bare = CI.ledger_entry(_record("mech_request"), _call("mech_request", {"tool": "prediction-online"}))
+    assert "result" not in bare  # no answer, no field: left out, as the bench's writers leave out a missing one
+
+
+def test_every_answer_a_scripted_mech_gives_is_handed_on_for_the_record():
+    seen: list = []
+    s = _state(llm_backend=lambda m: "hi")
+    s.mechs = {MECH: {"tools": ["x"], "price": 7, "valory_operated": False, "answer": lambda p: {"seen": p}}}
+    mechs = CI.ScriptedMechs(s, seen.append)
+    assert mechs.request("why?", "x", MECH) == {"result": {"seen": "why?"}}
+    assert mechs.request('"q"', "chat") == {"result": {"content": "hi"}}
+    unscripted = mechs.request("will it rain?", "prediction-online", None)["result"]
+    assert seen == [{"seen": "why?"}, {"content": "hi"}, unscripted]
+
+
 def test_a_transactions_status_gas_and_asset_diff_come_from_the_fork():
     """Connect's record is written when the node accepts the broadcast, so it carries none of the three, and the
     answer a dropped response never delivers cannot either. A trial with no fork behind it leaves them out."""
