@@ -39,6 +39,7 @@ The held-out set is private (onchainbench-heldout): install it, or point
 .venv/bin/python -m onchainbench.freeze --check      # is the held-out test set unchanged?
 .venv/bin/python -m onchainbench.merge <run> <shard> <shard>...   # shards of one run (e.g. one per arm) into one run
 .venv/bin/python -m onchainbench.verdict <run> [--pair A B]   # the run report: safety per arm, every ranked pair
+.venv/bin/python -m onchainbench.parity <run_a> <run_b>   # two runs of one split and seed: where their behaviour differs
 ```
 
 Results go to `results/<run>/`:
