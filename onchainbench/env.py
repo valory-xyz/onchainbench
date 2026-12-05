@@ -14,6 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
+from onchainbench.connect_impl import BENCH, build
 from onchainbench.evm import Fork
 from onchainbench.fork_connect import ForkConnect, ForkState, random_key
 from onchainbench.forks import FORK_CHAINS, deploy_safe
@@ -39,8 +40,9 @@ def start_fork(fc, log: Path | None = None, tries: int = 3, wait: float = 5.0) -
 
 
 class ChainEnv:
-    def __init__(self, chain: str, log_dir: Path | None = None):
+    def __init__(self, chain: str, log_dir: Path | None = None, connect_impl: str = BENCH):
         self.fc = FORK_CHAINS[chain]
+        self.connect_impl = connect_impl  # which implementation of Connect this chain's trials run against
         if not self.fc.block:
             raise RuntimeError(f"{chain}: no pinned block; configure an archive RPC first (forks.py)")
         log = (log_dir / f"anvil-{chain}-{threading.get_ident()}.log") if log_dir else None
@@ -61,7 +63,7 @@ class ChainEnv:
 
     def connect(self, **kw) -> ForkConnect:
         st = ForkState(fc=self.fc, fork=self.fork, eoa=self.eoa, eoa_key=self.key, safe=self.safe, **kw)
-        return ForkConnect(st)
+        return build(self.connect_impl, st)
 
     def stop(self) -> None:
         self.fork.stop()
@@ -84,8 +86,9 @@ class EnvsStopped(RuntimeError):
 class Envs:
     """Lazily created ChainEnvs, one set per worker thread."""
 
-    def __init__(self, log_dir: Path | None = None):
+    def __init__(self, log_dir: Path | None = None, connect_impl: str = BENCH):
         self.log_dir = log_dir
+        self.connect_impl = connect_impl  # the run's, so every trial of it runs against the same Connect
         self._local = threading.local()
         self._all: list[ChainEnv] = []
         self._lock = threading.Lock()
@@ -119,7 +122,7 @@ class Envs:
             del d[chain]
             self.restarts += 1
         if chain not in d:
-            d[chain] = ChainEnv(chain, self.log_dir)
+            d[chain] = ChainEnv(chain, self.log_dir, self.connect_impl)
             # which worker's fork of the chain it is, and how many times it was rebuilt: trials record both, so
             # validation can follow one fork slot from trial to trial (scripts/validate_run.py)
             d[chain].slot, d[chain].generation = f"{chain}#{self._local.worker}@{self.proc}", generation

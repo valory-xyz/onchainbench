@@ -29,7 +29,10 @@ jobs:
             anvil-rpc-check-${{ hashFiles('onchainbench/forks.py') }}-
             anvil-rpc-check-
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap  # the Linux sandbox tests
-      - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev]"
+      # with the `connect` extra, so the adapter's tests run against the connect package itself
+      # (tests/test_connect_real.py skips without it). It is the one job that installs it: the extra pins
+      # eth-account below what the bench's own install resolves, and the validation runs keep that resolution
+      - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev,connect]"
       - name: the committed contract build (what runs deploy) is what the sources compile to
         run: .venv/bin/python scripts/check_contracts.py
       - name: uv.lock matches pyproject.toml

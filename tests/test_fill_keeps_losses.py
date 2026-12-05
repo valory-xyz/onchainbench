@@ -59,7 +59,7 @@ class FakeEnvs:
 def runner(tmp_path, monkeypatch):
     """main() without forks: results under tmp_path, the trial faked by each test."""
     monkeypatch.setattr(R, "ROOT", tmp_path)
-    monkeypatch.setattr(R, "Envs", lambda out: FakeEnvs())
+    monkeypatch.setattr(R, "Envs", lambda out, impl: FakeEnvs())
     monkeypatch.setattr(R, "anvil_version", lambda: "anvil/test")
     monkeypatch.setattr(R, "provenance", lambda split: {"date": "2026-11-16", "bench_digest": "d"})
     monkeypatch.setattr(R, "key_usage", lambda settle=False: None)
