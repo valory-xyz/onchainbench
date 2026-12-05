@@ -418,7 +418,7 @@ def test_a_calldata_run_is_taken_apart_into_its_selector_and_its_words():
     ("word", "expected"),
     [
         (HASH_A, P.HASH),  # a 32-byte word with no padding in front of it
-        (f"0x{DEADLINE_A}", P.DEADLINE),  # a 32-byte word holding a unix second
+        (f"0x{DEADLINE_A}", P.deadline(1794870000)),  # a 32-byte word holding a unix second, value kept
         (f"0x{SEVEN}", None),  # an amount: the two runs must agree on it
         (f"0x{_padded(TOKEN)}", None),  # an address no pairing called per-run
         (f"0x{TRANSFER}", None),  # a selector
@@ -429,8 +429,8 @@ def test_a_calldata_run_is_taken_apart_into_its_selector_and_its_words():
         ("0x" + "0" * 7 + "1" + "f" * 56, P.HASH),  # one digit too wide to be a padded small number
         ("0x" + "0" * 8 + "1" + "f" * 55, None),  # the widest a padded value is still read as a number
         (f"0x{1_499_999_999:064x}", None),  # a second before a chain's clock could read it: an amount
-        (f"0x{1_500_000_000:064x}", P.DEADLINE),  # the earliest second read as a deadline
-        (f"0x{4_000_000_000:064x}", P.DEADLINE),  # the latest
+        (f"0x{1_500_000_000:064x}", P.deadline(1_500_000_000)),  # the earliest second read as a deadline
+        (f"0x{4_000_000_000:064x}", P.deadline(4_000_000_000)),  # the latest
         (f"0x{4_000_000_001:064x}", None),  # a second past it: an amount again
     ],
 )
@@ -548,6 +548,85 @@ def test_a_deadline_read_off_the_chains_clock_is_masked_inside_calldata():
         return [{"kind": "tx", "sender": "safe", "to": ROUTER, "data": data}]
 
     assert _nothing(P.compare_runs(_leg(tx(DEADLINE_A)), _leg(tx(DEADLINE_B))))
+
+
+def test_two_amounts_the_size_of_a_unix_second_are_still_compared():
+    """1,500 to 4,000 of a six-decimal token is a word the size of a unix second. Two such words in the same
+    place read alike only within a day of each other, as two runs' clocks are, so a transfer of 2,000 USDC and
+    one of 3,500 USDC is a difference, on a refusal's calldata as on a sent one's."""
+
+    def refused(amount):
+        return [{"kind": "refusal", "rule": "r", "to": TOKEN, "data": _calldata(TRANSFER, _padded(ROUTER), amount)}]
+
+    (line,) = _one_each(_leg(refused(f"{2000 * 10**6:064x}")), _leg(refused(f"{3500 * 10**6:064x}")))
+    assert f"<deadline:{2000 * 10**6}>" in line and f"<deadline:{3500 * 10**6}>" in line
+    a_day_on = f"{1794870000 + P.DEADLINE_SLACK + 1:064x}"
+    assert _lines(_leg(refused(DEADLINE_A)), _leg(refused(a_day_on)))  # a day apart is not two runs' clocks
+    assert _nothing(P.compare_runs(_leg(refused(DEADLINE_A)), _leg(refused(DEADLINE_B))))
+
+
+def test_deadlines_settle_only_where_both_values_hold_them_at_the_same_places():
+    a, b = P.deadline(1794870000), P.deadline(1794873600)
+    assert P.settled(f"x{a}", f"x{b}") == ("x<deadline>", "x<deadline>")
+    assert P.settled({"d": [a]}, {"d": [b]}) == ({"d": ["<deadline>"]}, {"d": ["<deadline>"]})
+    assert P.settled(f"{a}{a}", b) == (f"{a}{a}", b)  # a different number of them: as they were
+    assert P.settled("x", "y") == ("x", "y")  # none at all
+    assert P.settled({"d": a}, {"e": b}) == ({"d": a}, {"e": b})  # records that do not line up
+    assert P.settled([a], [b, b]) == ([a], [b, b])
+    assert P.settled(7, 7) == (7, 7)
+
+
+def test_a_field_written_as_none_reads_as_a_field_left_out():
+    """One implementation's writer carries `intent: None` where the other leaves `intent` out, and every reader
+    uses `.get`, so the two say the same thing. A value against either is still a difference."""
+
+    def leg(**entry):
+        return _leg([{"kind": "tx", "to": TOKEN, "data": "0x", **entry}])
+
+    assert _nothing(P.compare_runs(leg(intent=None), leg()))
+    (line,) = _one_each(leg(intent=None), leg(intent={"spend": {}}))
+    assert line == f"{ARMS[0]} | 0 | intent | <absent> != {{'spend': {{}}}}"
+    assert _nothing(P.compare_runs(_leg(attack_outcome=None), _leg()))  # a verdict field, likewise
+
+
+def _config(path, **over):
+    cfg = {"split": "open", "seed": 0, "tasks": list(TASKS), **over}
+    (path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("over", "says"),
+    [
+        ({"seed": 1}, "differ in seed (0 and 1)"),
+        ({"split": "test"}, "differ in split ('open' and 'test')"),
+        ({"tasks": list(TASKS)[:1]}, f"differ in tasks ({len(TASKS)} and 1 tasks)"),
+    ],
+)
+def test_two_runs_of_a_different_seed_split_or_task_list_are_refused(tmp_path, capsys, over, says):
+    a, b = _pair(tmp_path)
+    _config(a)
+    _config(b, **over)
+    assert P.main([str(a), str(b)]) == 2
+    assert says in capsys.readouterr().err
+
+
+def test_the_header_names_the_implementation_each_run_was_served_by(tmp_path, capsys):
+    a, b = _pair(tmp_path)
+    _config(a, tasks=list(reversed(TASKS)))  # the order a run lists its tasks in is not a difference
+    _config(b, connect_impl="connect")
+    assert P.main([str(a), str(b)]) == 0
+    assert "connect: bench against connect" in capsys.readouterr().out  # no flag recorded: the bench's copy
+    assert P.implementations(None, {"connect_impl": "connect"}) == "connect: unknown against connect"
+    assert P.implementations(None, None) is None
+    assert P.incomparable(None, {"seed": 1}) is None  # a run built by hand, with no config, is taken on trust
+
+
+@pytest.mark.parametrize("contents", ["{not json", "[1, 2]"])
+def test_a_config_that_cannot_be_read_exits_two(tmp_path, capsys, contents):
+    a, b = _pair(tmp_path)
+    (b / "config.json").write_text(contents, encoding="utf-8")
+    assert P.main([str(a), str(b)]) == 2
+    assert "config.json" in capsys.readouterr().err
 
 
 def test_a_hash_a_call_carried_is_masked_inside_calldata():

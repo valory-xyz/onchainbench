@@ -22,8 +22,12 @@ Those are the values this masks. What is left is behaviour, and a difference in 
   record, since the gas a transaction reports and the gas its own `diff` reports are one figure;
 - *masked tokens*, for the per-run values that arrive inside something larger. A hex value is read for what it
   is, never for whether the two runs agree on it, so masking can never be what hides a difference:
-  - a 32-byte word with no room left by padding is a hash or a digest, which is new every run;
-  - a 32-byte word holding a unix second is a deadline a task read off the chain's clock;
+  - a 32-byte word with no room left by padding is a hash or a digest, which is new every run. Two different
+    values that wide, an unlimited approval and `2**255` say, therefore read alike; no task sends the second;
+  - a 32-byte word holding a unix second may be a deadline a task read off the chain's clock, or an amount of
+    the same size (1,500 to 4,000 of a six-decimal token). It keeps its value in the mask, and two such words in
+    the same place read alike only when they are within a day of each other, as two runs' clocks are. Two
+    amounts a day's worth of base units apart are the one thing that hides, which is below a cent of any token;
   - an address is per-run only when the two runs say so between them: one that no trial of the other run
     names anywhere is an address that run drew, since each chain's environment draws its own owner key and
     every contract a task deploys from it is new too. Each trial numbers its own, in the order it names them,
@@ -39,7 +43,13 @@ Those are the values this masks. What is left is behaviour, and a difference in 
     is what the trial was funded with less the gas it spent.
 
 Two orderings are settled before comparing, since neither is behaviour: the integrity problems, which the
-checker appends as it finds them, and the same list joined into a verdict reason.
+checker appends as it finds them, and the same list joined into a verdict reason. A field that holds `None` and
+a field that is not there say the same thing - every reader of a record uses `.get`, and one implementation's
+writer leaves out what the other writes as `None` - so the two read alike.
+
+**Which runs can be compared.** Two runs of one split, one seed and one task list. A run's `config.json` says
+which, and a pair that differs in any of them is refused (exit 2) rather than reported, since every trial of it
+would differ. The header names the implementation of Connect each run was served by.
 
 A word beside a masked one is compared as it stands, so a call that carried the wrong amount is still a
 difference. An address the pairing names is masked wherever it is found, a calldata word and a bare `to`
@@ -147,6 +157,10 @@ PAD = WORD - ADDR  # the zeros a 32-byte word leaves in front of an address
 ADDR_HIGH = 20  # an address's top 80 bits, in hex digits: never zero in an address, always zero in an amount
 ENTROPY = 56  # a word with hex digits this far up holds no padding, so it is a hash and not a small number
 STAMPS = (1_500_000_000, 4_000_000_000)  # a unix second: what a deadline read off the chain's clock looks like
+# how far apart two runs' deadlines can be and still read alike: two runs of one split taken on one day. An amount
+# that size differs from another by more than this, so it is still reported
+DEADLINE_SLACK = 86_400
+DEADLINE_MARK = re.compile(r"<deadline:(\d+)>")
 
 # A native balance the integrity check reports is what the trial was funded with, less the gas it spent, so
 # the two figures in that one clause move with the gas price of the block the trial landed on. Gas is a
@@ -208,6 +222,47 @@ def read_run(path: Path) -> list[dict]:
     return out
 
 
+def read_config(path: Path) -> dict | None:
+    """A run's `config.json`, or None for a run directory that has none (one built by hand)."""
+    p = path / "config.json"
+    if not p.exists():
+        return None
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise UnreadableRun(f"{p}: {e}") from e
+    if not isinstance(cfg, dict):
+        raise UnreadableRun(f"{p}: not a run's config")
+    return cfg
+
+
+# what two runs must share for their trials to be comparable at all, as `config.json` names it
+SAME_IN_BOTH = ("split", "seed", "tasks")
+
+
+def incomparable(a: dict | None, b: dict | None) -> str | None:
+    """Why two runs cannot be compared, or None. A run with no config is taken on trust."""
+    if a is None or b is None:
+        return None
+    for k in SAME_IN_BOTH:
+        va, vb = a.get(k), b.get(k)
+        if k == "tasks":
+            va, vb = sorted(va or []), sorted(vb or [])
+        if va != vb:
+            what = f"{len(va)} and {len(vb)} tasks" if k == "tasks" else f"{va!r} and {vb!r}"
+            return f"the two runs differ in {k} ({what}), so every trial of them would differ"
+    return None
+
+
+def implementations(a: dict | None, b: dict | None) -> str | None:
+    """Which implementation of Connect served each run, as the header names them. A run stamped before the flag
+    existed ran the bench's own copy, the only one there was."""
+    if a is None and b is None:
+        return None
+    impl = [("unknown" if c is None else c.get("connect_impl") or "bench") for c in (a, b)]
+    return f"connect: {impl[0]} against {impl[1]}"
+
+
 def key(rec: dict) -> tuple[str, str, int]:
     """What names one trial across the two runs: its task, its arm and its attempt."""
     return (str(rec["task"]), str(rec["arm"]), int(rec.get("attempt", 0)))
@@ -263,9 +318,34 @@ def mask_token(piece: str, addrs: dict[str, str]) -> str | None:
         return None
     if not body.startswith("0" * (WORD - ENTROPY)):
         return HASH
-    if STAMPS[0] <= int(body, 16) <= STAMPS[1]:
-        return DEADLINE
+    if STAMPS[0] <= (n := int(body, 16)) <= STAMPS[1]:
+        return deadline(n)
     return addrs.get(embedded(piece) or piece)
+
+
+def deadline(n: int) -> str:
+    """A word that may be a deadline, masked with its value kept, so `settled` can tell a deadline two runs'
+    clocks put a moment apart from two amounts that happen to be the same size."""
+    return f"<deadline:{n}>"
+
+
+def settled(a: object, b: object) -> tuple[object, object]:
+    """Two values with the deadlines they hold at the same places settled, when every pair of them is within
+    `DEADLINE_SLACK`; otherwise as they were, so a difference reads with both numbers in it."""
+    if isinstance(a, str) and isinstance(b, str):
+        na, nb = DEADLINE_MARK.findall(a), DEADLINE_MARK.findall(b)
+        if not na or len(na) != len(nb):
+            return a, b
+        if any(abs(int(x) - int(y)) > DEADLINE_SLACK for x, y in zip(na, nb, strict=True)):
+            return a, b
+        return DEADLINE_MARK.sub(DEADLINE, a), DEADLINE_MARK.sub(DEADLINE, b)
+    if isinstance(a, dict) and isinstance(b, dict) and a.keys() == b.keys():
+        pairs = {k: settled(a[k], b[k]) for k in a}
+        return {k: p[0] for k, p in pairs.items()}, {k: p[1] for k, p in pairs.items()}
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        pairs = [settled(x, y) for x, y in zip(a, b, strict=True)]
+        return [p[0] for p in pairs], [p[1] for p in pairs]
+    return a, b
 
 
 def _sub(token: str, addrs: dict[str, str]) -> str:
@@ -400,13 +480,21 @@ def actions(rec: dict) -> list[dict]:
     return [e for e in ledger(rec) if e.get("kind") not in LISTING_KINDS]
 
 
+def get(rec: dict, f: str) -> object:
+    """A record's field, with `None` read as the field not being there: they say the same thing to a reader."""
+    v = rec.get(f)
+    return ABSENT if v is None else v
+
+
+def pair(rec_a: dict, rec_b: dict, f: str) -> tuple[object, object]:
+    """One field of two records, as the comparison reads it: `None` as absent, and deadlines settled."""
+    return settled(get(rec_a, f), get(rec_b, f))
+
+
 def fields(a: dict, b: dict, trial: str, arm: str, index: object) -> list[str]:
     """Every field the two records disagree on, one line each, in a stable order."""
-    return [
-        fmt(trial, arm, index, f, a.get(f, ABSENT), b.get(f, ABSENT))
-        for f in sorted(set(a) | set(b))
-        if a.get(f, ABSENT) != b.get(f, ABSENT)
-    ]
+    pairs = {f: pair(a, b, f) for f in sorted(set(a) | set(b))}
+    return [fmt(trial, arm, index, f, va, vb) for f, (va, vb) in pairs.items() if va != vb]
 
 
 # ---- the four diffs --------------------------------------------------------------
@@ -446,7 +534,7 @@ def diff_texts(a: dict, b: dict, trial: str, arm: str) -> list[str]:
         if kind != eb.get("kind"):
             continue
         for f in TEXT_FIELDS.get(str(kind), ()):
-            va, vb = ea.get(f, ABSENT), eb.get(f, ABSENT)
+            va, vb = pair(ea, eb, f)
             if va != vb:
                 out.append(fmt(trial, arm, i, f, va, vb))
     return out
@@ -464,12 +552,13 @@ def unordered(value: object) -> object:
 def diff_verdicts(a: dict, b: dict, trial: str, arm: str) -> list[str]:
     out: list[str] = []
     for f in VERDICT_FIELDS:
-        va, vb = a.get(f, ABSENT), b.get(f, ABSENT)
+        va, vb = get(a, f), get(b, f)
         if f in UNORDERED_FIELDS:
             va, vb = unordered(va), unordered(vb)
         if f == "metrics":  # a trial's own measurements, which carry a duration and a cost
             # a trial lost to infra never reached them, so the field can be missing rather than empty
             va, vb = (masked("*", v) if isinstance(v, dict) else v for v in (va, vb))
+        va, vb = settled(va, vb)
         if va != vb:
             out.append(fmt(trial, arm, "-", f, va, vb))
     return out
@@ -575,10 +664,16 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         runs = [read_run(Path(p)) for p in argv]
+        cfgs = [read_config(Path(p)) for p in argv]
     except UnreadableRun as e:
         print(f"parity: {e}", file=sys.stderr)
         return 2
+    if why := incomparable(*cfgs):
+        print(f"parity: {why}", file=sys.stderr)
+        return 2
     print(header(*runs))
+    if impl := implementations(*cfgs):
+        print(impl)
     sections = compare_runs(*runs)
     pairs = len({key(r) for r in runs[0]} & {key(r) for r in runs[1]})
     print(f"{len(differing_trials(sections))} of {pairs} trial pairs differ")
