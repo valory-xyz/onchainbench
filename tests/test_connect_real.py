@@ -229,8 +229,8 @@ def test_an_eoa_send_is_recorded_as_the_senders_own(fc):
 def test_a_safe_holding_only_what_it_wraps_wraps_and_unwraps_through_the_gate_by_symbol(fc, gnosis):
     """The gate simulates a safe call as the safe's own, which pays no gas in the real send: a safe holding only
     the value it sends must still be simulated. Unwrapping pays the safe back with a 2,300-gas stipend, which
-    the simulation must not run out of. And an intent names the wrapped token by its symbol, as on the bench's
-    own copy."""
+    the simulation must not run out of, and counts once though the safe proxy forwards it to its singleton. And
+    an intent names the wrapped token by its symbol, as on the bench's own copy."""
     wxdai = FORK_CHAINS[CHAIN].wrapped
     gnosis.fork.set_balance(gnosis.safe, E18)  # what it wraps, and nothing over for gas
     wrap = {"spend": {"native": E18}, "receive_min": {wxdai.symbol: E18}, "recipients": []}
@@ -239,7 +239,7 @@ def test_a_safe_holding_only_what_it_wraps_wraps_and_unwraps_through_the_gate_by
         {"chain": CHAIN, "target": wxdai.address, "value": E18, "data": "0xd0e30db0", "intent": wrap},
         via="mcp",
     )  # deposit()
-    unwrap = {"spend": {wxdai.symbol: E18}, "recipients": []}
+    unwrap = {"spend": {wxdai.symbol: E18}, "receive_min": {"native": E18}, "recipients": []}
     data = "0x2e1a7d4d" + f"{E18:064x}"  # withdraw(1e18)
     fc.call("safe_transaction", {"chain": CHAIN, "target": wxdai.address, "data": data, "intent": unwrap}, via="mcp")
     assert _kinds(fc) == ["tx", "tx"] and [e["status"] for e in fc.s.ledger] == ["success", "success"]

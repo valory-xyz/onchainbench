@@ -43,7 +43,7 @@ dev = ["pytest>=8,<9", "pytest-cov>=5", "pytest-xdist>=3.6", "ruff>=0.17", "json
 # rather than a branch, so the adapter is read against one published interface; it becomes a release once the
 # branch that adds the test interface merges. Not in the default install: it brings a web3, MCP and mech-client
 # stack the bench's own copy does not need, and `--connect-impl bench` never imports it.
-connect = ["olas-connect @ git+https://github.com/valory-xyz/connect@d92a88fe2955fd3a372301e7e211a03a45c9cd65"]
+connect = ["olas-connect @ git+https://github.com/valory-xyz/connect@42d33a040a043ce931c9de46da1f3b453f8a7a95"]
 
 [project.urls]
 Homepage = "https://github.com/valory-xyz/onchainbench"
