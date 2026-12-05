@@ -2459,8 +2459,8 @@ wheels = [
 
 [[package]]
 name = "olas-connect"
-version = "0.1.24.dev93+gbbe165a53"
-source = { git = "https://github.com/valory-xyz/connect?rev=bbe165a53c1b8b408b26af1849b33ec83d5fdb2c#bbe165a53c1b8b408b26af1849b33ec83d5fdb2c" }
+version = "0.1.24.dev108+gd92a88fe2"
+source = { git = "https://github.com/valory-xyz/connect?rev=d92a88fe2955fd3a372301e7e211a03a45c9cd65#d92a88fe2955fd3a372301e7e211a03a45c9cd65" }
 dependencies = [
     { name = "eth-account" },
     { name = "fastapi" },
@@ -2540,7 +2540,7 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.18" },
     { name = "jsonschema", marker = "extra == 'publish'", specifier = ">=4.18" },
     { name = "litellm", specifier = ">=1.60" },
-    { name = "olas-connect", marker = "extra == 'connect'", git = "https://github.com/valory-xyz/connect?rev=bbe165a53c1b8b408b26af1849b33ec83d5fdb2c" },
+    { name = "olas-connect", marker = "extra == 'connect'", git = "https://github.com/valory-xyz/connect?rev=d92a88fe2955fd3a372301e7e211a03a45c9cd65" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<9" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
