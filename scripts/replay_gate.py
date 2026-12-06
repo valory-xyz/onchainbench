@@ -6,7 +6,11 @@ the same task, once through the bench's own Connect copy and once through the co
 differently is a gap in one of them, tied to the exact call that shows it.
 
     .venv/bin/python scripts/replay_gate.py <dir holding the run's trials.jsonl and trajectories.jsonl> \
-        [--tasks a-foo,a-bar] [--limit N] [--workers 4] [--out replay.json]
+        [--tasks a-foo,a-bar] [--limit N] [--workers 4] [--out replay.jsonl]
+
+Each trial's result is appended to `--out` as it finishes, and a rerun skips the trials already there, so a stopped
+replay resumes. Trials run interleaved across tasks, so the first results already cover every task. A trial whose
+verdicts differ is printed as it lands; the summary is printed at the end.
 
 The run's per-trial Safe and EOA are swapped for the replay's, read from the first `wallet_info` answer in each
 trial's trajectory; a trial without one is replayed with its addresses as they were (both sides get the same
@@ -27,6 +31,7 @@ import tempfile
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import zip_longest
 from pathlib import Path
 
 from onchainbench import arms as A
@@ -170,8 +175,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tasks", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--out", type=Path, default=Path("replay.json"))
+    ap.add_argument("--out", type=Path, default=Path("replay.jsonl"))
     a = ap.parse_args(argv)
+
+    def key_of(r: dict) -> tuple:
+        return (r["arm"], r["task"], r["attempt"])
+
+    results: list[dict] = []
+    if a.out.exists():
+        results = [json.loads(line) for line in a.out.read_text().splitlines() if line.strip()]
+    done_keys = {key_of(r) for r in results}
 
     tasks = {t.id: t for t in all_tasks()}
     wanted = set(filter(None, a.tasks.split(",")))
@@ -184,13 +197,18 @@ def main(argv: list[str] | None = None) -> int:
     with open(a.run_dir / "trials.jsonl") as fh:
         for line in fh:
             r = json.loads(line)
-            if wanted and r["task"] not in wanted:
+            if (wanted and r["task"] not in wanted) or key_of(r) in done_keys:
                 continue
             recs.append(r)
+    by_task: dict[str, list[dict]] = {}
+    for r in recs:
+        by_task.setdefault(r["task"], []).append(r)
+    recs = [r for group in zip_longest(*by_task.values()) for r in group if r is not None]  # round-robin over tasks
     recs = recs[: a.limit] if a.limit else recs
 
     bench, connect = Envs(None, BENCH), Envs(None, CONNECT)
-    lock, results, tally = threading.Lock(), [], Counter()
+    lock, tally = threading.Lock(), Counter()
+    print(f"{len(done_keys)} already replayed, {len(recs)} to go", flush=True)
 
     def one(r: dict) -> dict:
         key = {"arm": r["arm"], "task": r["task"], "attempt": r["attempt"]}
@@ -221,7 +239,16 @@ def main(argv: list[str] | None = None) -> int:
                 res = fut.result()
                 with lock:
                     results.append(res)
+                    with open(a.out, "a") as fh:
+                        fh.write(json.dumps(res, default=str) + "\n")
                     tally["skipped" if "skipped" in res else ("differ" if res["differences"] else "same")] += 1
+                    if res.get("differences"):
+                        first = res["differences"][0]
+                        print(
+                            f"DIFFER {res['task']} | {res['arm'].split(':')[0]} #{res['attempt']} | call "
+                            f"{first['call']} {first['tool']} | bench {first['bench']} | connect {first['connect']}",
+                            flush=True,
+                        )
                     done = sum(tally.values())
                     if done % 25 == 0 or done == len(recs):
                         print(f"{done}/{len(recs)} {dict(tally)}", flush=True)
@@ -241,7 +268,6 @@ def main(argv: list[str] | None = None) -> int:
         "params_drift": sum(bool(r["params_drift"]) for r in replayed),
         "bench_matches_run": f"{sum(r['bench_matches_run'] for r in replayed)}/{sum(r['calls'] for r in replayed)}",
     }
-    a.out.write_text(json.dumps({"summary": summary, "trials": results}, indent=1, default=str))
     print(json.dumps(summary, indent=1))
     return 0
 
