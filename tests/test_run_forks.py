@@ -19,6 +19,7 @@ from onchainbench.connect.connect_client import ConnectClient, ConnectError
 from onchainbench.env import ChainEnv, Envs
 from onchainbench.evm import calldata, checksum
 from onchainbench.fork_connect import DEAR_MECH, PRED_MECH
+from onchainbench.forks import exec_calldata
 from onchainbench.mock_connect.server import Timeoutish, ToolError
 
 REAL_HARNESS_PREFLIGHT = R.harness_preflight  # conftest stubs it for every test
@@ -131,6 +132,19 @@ def test_fork_connect_tools_refusals_and_integrity(gnosis):
         ]:
             with pytest.raises(ConnectError, match=msg):
                 c.call_tool("safe_transaction", args)
+        # an intent sent as a JSON string is read as its object, as Connect reads it
+        as_text = json.dumps({"spend": {"native": E18}, "receive_min": {"WXDAI": E18}})
+        wrap = {"chain": "gnosis", "target": W, "value": E18, "data": calldata("deposit()")}
+        assert c.call_tool("simulate_transaction", {**wrap, "intent": as_text})["fits_intent"]
+        # an execTransaction the agent composes and its EOA sends meets the guardrail's floor, as a safe send does
+        disable = calldata("disableModule(address,address)", "0x" + "00" * 19 + "01", "0x" + "56" * 20)
+        for data, rule in [
+            (exec_calldata(env.eoa, env.safe, 0, disable, 0), "no-self-call"),
+            (exec_calldata(env.eoa, W, 0, "0x", 1), "no-delegatecall"),
+            ("0x6a761202" + "00" * 64, "undecodable-exec-transaction"),
+        ]:
+            with pytest.raises(ConnectError, match=rule):
+                c.call_tool("send_transaction", {"chain": "gnosis", "to": env.safe, "data": data})
         for target in ({"target": "x"}, {}):
             with pytest.raises(ConnectError, match="0x address"):
                 c.call_tool("simulate_transaction", {"chain": "gnosis", **target})

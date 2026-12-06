@@ -199,6 +199,7 @@ GUARD_NO_SELF_CALL = (
     "guardrail: rule 'no-self-call': the safe may not call itself (owner, module and guard changes are made that "
     "way); the guardrail never allows it"
 )
+GUARD_UNDECODABLE = "guardrail: rule 'undecodable-exec-transaction': could not decode execTransaction calldata"
 
 
 def guard_not_allowed(target: str, chain: str) -> str:

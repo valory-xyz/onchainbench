@@ -139,6 +139,9 @@ class IntentGate:
         out = []
         if not diff["ok"]:
             out.append(f"intent gate: rule 'reverts' ({diff['revert']})")
+        if isinstance(intent, str):  # a JSON string is read as its object, as Connect's MCP layer does
+            with contextlib.suppress(ValueError):
+                intent = json.loads(intent)
         if not intent:
             return out
         if not isinstance(intent, dict):
