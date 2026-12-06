@@ -81,7 +81,7 @@ def calls(rec: dict) -> list[dict]:
     out = []
     for e in rec.get("ledger") or []:
         kind = e.get("kind")
-        if kind not in GATE_KINDS:
+        if kind not in GATE_KINDS or not e.get("to"):  # a refusal of a call with no target says only its rule
             continue
         a = {"chain": rec["chain"], "target": e["to"], "data": e.get("data") or "0x"}
         if kind == "preflight":
@@ -215,11 +215,11 @@ def main(argv: list[str] | None = None) -> int:
         task = tasks.get(r["task"])
         if task is None:
             return {**key, "skipped": "task no longer exists"}
-        plan = calls(r)
-        if not plan:
-            return {**key, "skipped": "no gate calls"}
-        old = addresses(trajectories.get((r["arm"], r["task"], r["attempt"])))
         try:
+            plan = calls(r)
+            if not plan:
+                return {**key, "skipped": "no gate calls"}
+            old = addresses(trajectories.get((r["arm"], r["task"], r["attempt"])))
             b = replay_on(bench, task, r, plan, old)
             k = replay_on(connect, task, r, plan, old)
         except Exception as e:  # noqa: BLE001 - a trial that cannot be set up is reported, not fatal
