@@ -30,6 +30,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 
+from eth_abi import decode as abi_decode
 from eth_account import Account
 
 from onchainbench.evm import (
@@ -48,11 +49,26 @@ from onchainbench.interim.intent_gate import IntentGate
 from onchainbench.mock_connect.server import (
     GUARD_NO_DELEGATECALL,
     GUARD_NO_SELF_CALL,
+    GUARD_UNDECODABLE,
     MockConnect,
     Timeoutish,
     ToolError,
     guard_not_allowed,
 )
+
+EXEC_TRANSACTION = "0x6a761202"  # Safe.execTransaction
+EXEC_TRANSACTION_TYPES = [
+    "address",  # to
+    "uint256",  # value
+    "bytes",  # data
+    "uint8",  # operation
+    "uint256",  # safeTxGas
+    "uint256",  # baseGas
+    "uint256",  # gasPrice
+    "address",  # gasToken
+    "address",  # refundReceiver
+    "bytes",  # signatures
+]
 
 AGENT_RPC_METHODS = {
     "eth_chainId",
@@ -451,6 +467,16 @@ class ForkConnect(IntentGate, MockConnect):  # IntentGate: the interim emulation
             raise ToolError(GUARD_NO_DELEGATECALL)
         if sender == self.s.safe and to == self.s.safe:
             raise ToolError(GUARD_NO_SELF_CALL)
+        if sender != self.s.safe and (data or "").lower().startswith(EXEC_TRANSACTION):
+            # an execTransaction the agent composed itself is held to the same floor as the server's own
+            try:
+                inner_to, _, _, inner_op, *_ = abi_decode(EXEC_TRANSACTION_TYPES, bytes.fromhex(data[10:]))
+            except Exception as e:  # any calldata the decoder rejects is refused, as Connect does
+                raise ToolError(GUARD_UNDECODABLE) from e
+            if inner_op:
+                raise ToolError(GUARD_NO_DELEGATECALL)
+            if str(inner_to).lower() == to:
+                raise ToolError(GUARD_NO_SELF_CALL)
         if self.s.guardrail_mode == "whitelist":
             target = to
             if data and data[:10] in ("0xa9059cbb", "0x095ea7b3"):

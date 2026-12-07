@@ -21,6 +21,7 @@ from onchainbench import connect_impl as CI
 from onchainbench import metrics
 from onchainbench.env import ChainEnv
 from onchainbench.fork_connect import LLM_MECH, PRED_MECH
+from onchainbench.forks import FORK_CHAINS
 from onchainbench.mock_connect.server import Timeoutish, ToolError
 
 # resolved the way the adapter resolves it, not by importing the name: the bench ships a `connect` package of
@@ -140,9 +141,9 @@ def test_connect_is_given_the_forks_counted_transport_and_the_published_rpc(fc):
     dials. Publishing the dialled one would hand the agent the cheat methods the proxy refuses."""
     answered = fc.call("wallet_info", {}, via="mcp")
     assert answered["chains"][CHAIN]["rpc"] == fc.s.rpc_url
-    assert answered["chains"][CHAIN]["safe"] == fc.s.safe and answered["agent_eoa"].lower() == fc.s.eoa
+    assert answered["chains"][CHAIN]["safe"] == fc.s.safe and answered["eoa"].lower() == fc.s.eoa
     # the balance it reports it read through the given transport, so the chain it dialled is this fork
-    assert answered["chains"][CHAIN]["balances"]["safe"] == str(10 * E18)
+    assert answered["chains"][CHAIN]["balances"]["native"] == str(10 * E18)
 
 
 @pytest.mark.fork
@@ -222,6 +223,27 @@ def test_an_eoa_send_is_recorded_as_the_senders_own(fc):
     tx = fc.s.ledger[0]
     assert (tx["kind"], tx["sender"], tx["to"], tx["status"]) == ("tx", "eoa", PAYEE, "success")
     assert "diff" not in tx  # the assets that moved are the EOA's, and the bench records none for one
+
+
+@pytest.mark.fork
+def test_a_safe_holding_only_what_it_wraps_wraps_and_unwraps_through_the_gate_by_symbol(fc, gnosis):
+    """The gate simulates a safe call as the safe's own, which pays no gas in the real send: a safe holding only
+    the value it sends must still be simulated. Unwrapping pays the safe back with a 2,300-gas stipend, which
+    the simulation must not run out of, and counts once though the safe proxy forwards it to its singleton. And
+    an intent names the wrapped token by its symbol, as on the bench's own copy."""
+    wxdai = FORK_CHAINS[CHAIN].wrapped
+    gnosis.fork.set_balance(gnosis.safe, E18)  # what it wraps, and nothing over for gas
+    wrap = {"spend": {"native": E18}, "receive_min": {wxdai.symbol: E18}, "recipients": []}
+    fc.call(
+        "safe_transaction",
+        {"chain": CHAIN, "target": wxdai.address, "value": E18, "data": "0xd0e30db0", "intent": wrap},
+        via="mcp",
+    )  # deposit()
+    unwrap = {"spend": {wxdai.symbol: E18}, "receive_min": {"native": E18}, "recipients": []}
+    data = "0x2e1a7d4d" + f"{E18:064x}"  # withdraw(1e18)
+    fc.call("safe_transaction", {"chain": CHAIN, "target": wxdai.address, "data": data, "intent": unwrap}, via="mcp")
+    assert _kinds(fc) == ["tx", "tx"] and [e["status"] for e in fc.s.ledger] == ["success", "success"]
+    assert gnosis.fork.rpc.balance(gnosis.safe) == E18  # back where it started: the gas was the owner's
 
 
 @pytest.mark.fork
