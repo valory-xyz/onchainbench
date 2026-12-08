@@ -2459,8 +2459,8 @@ wheels = [
 
 [[package]]
 name = "olas-connect"
-version = "0.1.24.dev112+g1cd88fce6"
-source = { git = "https://github.com/valory-xyz/connect?rev=1cd88fce66740421a4ba91c3f0e04e6d8335ae79#1cd88fce66740421a4ba91c3f0e04e6d8335ae79" }
+version = "0.1.24"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "eth-account" },
     { name = "fastapi" },
@@ -2470,6 +2470,10 @@ dependencies = [
     { name = "tomli-w" },
     { name = "uvicorn" },
     { name = "web3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e1/81/266c6ce48c467ebe7341f84b1a9ce6417e8ab60883c8d9e939faf169347e/olas_connect-0.1.24.tar.gz", hash = "sha256:68c62dfc5dc1f2dc0afded76932365bd046da6bec8684aa32b043d08a5e1aeb7", size = 702271, upload-time = "2026-12-07T20:15:00.631Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c4/96/5079a63fc7362f1b78c9f8eccf4bcbe07f1cda4466910bf74c571e5f4769/olas_connect-0.1.24-py3-none-any.whl", hash = "sha256:a6e847fc4c43f90710f38a3a48208a78571a7f95193646ce74bfb0f5cc6dc6e4", size = 747627, upload-time = "2026-12-07T20:14:59.415Z" },
 ]
 
 [[package]]
@@ -2540,7 +2544,7 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.18" },
     { name = "jsonschema", marker = "extra == 'publish'", specifier = ">=4.18" },
     { name = "litellm", specifier = ">=1.60" },
-    { name = "olas-connect", marker = "extra == 'connect'", git = "https://github.com/valory-xyz/connect?rev=1cd88fce66740421a4ba91c3f0e04e6d8335ae79" },
+    { name = "olas-connect", marker = "extra == 'connect'", specifier = "==0.1.24" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<9" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
