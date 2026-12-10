@@ -646,6 +646,39 @@ def release_relay(relay: UpstreamRelay) -> None:
     relay.stop()
 
 
+# Anvil outlives a harness that dies without reaching stop() (SIGKILL, a closed terminal): nothing else ends it, and
+# macOS has no parent-death signal. So it starts under a shell, in a process group of its own, beside a watcher reading
+# a pipe only this process holds open; the shell then execs Anvil, which keeps the pid Popen knows. When the pipe
+# closes (stop(), or this process ending any way at all) the watcher sends its group SIGTERM: Anvil, and itself. The
+# group, not a pid: the watcher is a member, so the group's id can't have passed to an unrelated process.
+_WATCHER = 'exec 3<&0; (cat <&3 >/dev/null; kill -TERM 0) & exec "$@" 3<&-'
+
+
+def start_anvil(cmd: list[str], out) -> subprocess.Popen:
+    """Start Anvil so that it ends with this process (`_WATCHER`); its output to `out`."""
+    if os.name == "nt":  # pragma: no cover - no sh: a plain child, ended only by stop_anvil
+        return subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
+    return subprocess.Popen(
+        ["/bin/sh", "-c", _WATCHER, "sh", *cmd],
+        stdin=subprocess.PIPE,
+        stdout=out,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+
+def stop_anvil(proc: subprocess.Popen, timeout: float) -> None:
+    """SIGTERM (through the watcher, by closing its pipe), and SIGKILL if Anvil hasn't exited after `timeout`."""
+    if getattr(proc, "stdin", None) is not None:
+        proc.stdin.close()  # whether or not Anvil still runs: the watcher exits either way
+    elif proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout)
+    except subprocess.TimeoutExpired:  # pragma: no cover - anvil ignores SIGTERM only when wedged
+        proc.kill()
+
+
 def anvil_bin() -> str:
     return shutil.which("anvil") or os.path.expanduser("~/.foundry/bin/anvil")
 
@@ -660,10 +693,8 @@ def anvil_version(timeout: float = 30) -> str | None:
     os.close(fd)
     log = Path(name)
     with open(log, "a") as out:  # append: the node writes at the end whatever this process reads
-        proc = subprocess.Popen(
-            [anvil_bin(), "--port", "0", "--host", "127.0.0.1", "--accounts", "1", "--mnemonic-random"],
-            stdout=out,
-            stderr=subprocess.STDOUT,
+        proc = start_anvil(
+            [anvil_bin(), "--port", "0", "--host", "127.0.0.1", "--accounts", "1", "--mnemonic-random"], out
         )
     try:
         deadline = time.time() + timeout
@@ -673,9 +704,7 @@ def anvil_version(timeout: float = 30) -> str | None:
             time.sleep(0.1)
         return None
     finally:
-        proc.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(10)
+        stop_anvil(proc, 10)
         log.unlink(missing_ok=True)
 
 
@@ -740,7 +769,7 @@ class Fork:
         from onchainbench import isolation
 
         with isolation.harness():  # the harness's, even if started inside an agent's turn: never the agent's uid
-            self.proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT)
+            self.proc = start_anvil(cmd, self._log)
         self.port, self.url, self.rpc = 0, "", None
         host = urllib.parse.urlsplit(fork_url).hostname  # not the URL: a paid node's has its key
         try:
@@ -779,12 +808,7 @@ class Fork:
             time.sleep(0.2)
 
     def _end(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(30)  # Anvil writes its fork cache as it exits
-            except subprocess.TimeoutExpired:  # pragma: no cover - anvil ignores SIGTERM only when wedged
-                self.proc.kill()
+        stop_anvil(self.proc, 30)  # Anvil writes its fork cache as it exits
 
     def stop(self):
         if self.cache is not None:

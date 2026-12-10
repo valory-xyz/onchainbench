@@ -277,7 +277,7 @@ def test_anvil_starts_with_random_accounts_and_its_start_up_output_is_cut_from_t
     started = {}
 
     class Proc:
-        def __init__(self, cmd, stdout, stderr):
+        def __init__(self, cmd, stdout, stderr, **kw):
             started["cmd"] = cmd
             stdout.write(
                 "Available Accounts\n(0) 0x" + "D1" * 20 + " (1.000000000000000000 ETH)\n"
