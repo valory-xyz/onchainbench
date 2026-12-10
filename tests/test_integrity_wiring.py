@@ -357,6 +357,62 @@ def test_anvil_version_without_anvil_or_without_an_answer(monkeypatch, tmp_path)
         assert evm.anvil_version(timeout=0.3) is None
 
 
+# ---- Anvil ends with the process that started it ---------------------------------------------------
+@pytest.mark.skipif(os.name == "nt", reason="the watcher is a POSIX shell")
+def test_anvil_ends_when_the_harness_is_killed_without_stopping_it(tmp_path):
+    """SIGKILL runs no finally: the watcher, seeing its pipe close, ends the node anyway."""
+    code = (
+        "import subprocess, sys, time; from onchainbench import evm; "
+        "p = evm.start_anvil(['sleep', '60'], subprocess.DEVNULL); print(p.pid, flush=True); time.sleep(60)"
+    )
+    harness = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    node = int(harness.stdout.readline())
+    os.kill(node, 0)  # running
+    harness.kill()
+    harness.wait(10)
+    for _ in range(100):
+        try:
+            os.kill(node, 0)
+        except ProcessLookupError:
+            break
+        evm.time.sleep(0.05)
+    else:
+        os.kill(node, 9)
+        pytest.fail("the node outlived the harness")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the watcher is a POSIX shell")
+def test_stopping_anvil_sends_it_sigterm_and_an_exited_one_is_left_alone():
+    p = evm.start_anvil(["sleep", "60"], subprocess.DEVNULL)
+    evm.stop_anvil(p, 10)
+    assert p.returncode == -15  # SIGTERM, from the watcher: Anvil writes its fork cache as it exits
+    done = evm.start_anvil(["true"], subprocess.DEVNULL)
+    done.wait(10)
+    evm.stop_anvil(done, 10)
+    assert done.returncode == 0
+
+
+def test_a_process_without_a_watcher_is_terminated():
+    class Proc:
+        stdin, returncode, terminated = None, None, False
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated, self.returncode = True, -15
+
+        def wait(self, timeout):
+            return self.returncode
+
+    p = Proc()
+    evm.stop_anvil(p, 1)
+    assert p.terminated
+    p.terminated = False
+    evm.stop_anvil(p, 1)  # already exited: not signalled again
+    assert not p.terminated
+
+
 # ---- the Anvil build is part of a trial's provenance -----------------------------------------------
 def test_trials_on_different_anvil_builds_are_never_combined():
     cfg = {"bench_digest": "b", "anvil_version": "anvil/v1.9.0"}
