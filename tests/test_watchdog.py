@@ -97,6 +97,31 @@ def test_an_exception_in_the_turn_reaches_the_runner_as_before():
         W.run_turn(Boom(), "go", 5)
 
 
+def test_ctrl_c_kills_the_running_turns_at_once():
+    """SIGTERM or Ctrl-C: the turns in flight are killed as at an overrun, not waited out (up to the wall clock)."""
+    released = threading.Event()
+
+    class Waiting(Quick):
+        def send(self, text):
+            released.wait(10)
+            return "stopped" if released.is_set() else "waited out"
+
+        def kill_agent_processes(self):
+            released.set()
+
+    out = {}
+    th = threading.Thread(target=lambda: out.update(reply=W.run_turn(Waiting(), "go", 30)))
+    th.start()
+    for _ in range(200):  # until the turn is registered
+        if W._LIVE:
+            break
+        time.sleep(0.01)
+    assert W.interrupt_all() == 1
+    th.join(5)
+    assert out["reply"] == "stopped" and not W._LIVE
+    assert W.interrupt_all() == 0  # nothing running: nothing to kill
+
+
 def test_the_kill_goes_through_the_agent_user_under_isolation():
     killed = []
     session = types.SimpleNamespace(kill_agent_processes=lambda: killed.append(1))

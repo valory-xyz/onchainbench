@@ -2006,7 +2006,8 @@ def test_hermes_close_matches_the_home_hermes_resolved(tmp_path, monkeypatch):
 
 
 def _fake_launchctl(bin_dir: Path, home: Path) -> Path:
-    """A launchctl that lists Hermes jobs (the trial's own, a sibling home's, one that hangs) and logs bootouts."""
+    """A launchctl that lists Hermes jobs (the trial's own in the gui domain and one in the user domain only, a
+    sibling home's, one that hangs) and logs bootouts."""
     log = bin_dir / "bootouts"
     p = "com.nousresearch.hermes.runtime."
     bin_dir.mkdir()
@@ -2014,11 +2015,12 @@ def _fake_launchctl(bin_dir: Path, home: Path) -> Path:
         "#!/bin/sh\n"
         'case "$1" in\n'
         f"list) printf 'PID\\tStatus\\tLabel\\n-\\t1\\t{p}env\\n-\\t1\\t{p}args\\n-\\t1\\t{p}sibling\\n"
-        f"-\\t1\\t{p}hung\\n123\\t0\\tcom.example.other\\n' ;;\n"
+        f"-\\t1\\t{p}hung\\n-\\t1\\t{p}user\\n123\\t0\\tcom.example.other\\n' ;;\n"
         'print) case "$2" in\n'
-        f"  */{p}env) printf 'environment = {{\\n\\tHERMES_HOME => {home.resolve()}\\n}}\\n' ;;\n"
-        f"  */{p}args) printf 'arguments = {{\\n\\t\\t/usr/bin/python3\\n\\t\\t{home}/logs/gateway.log\\n}}\\n' ;;\n"
-        f"  */{p}sibling) printf 'environment = {{\\n\\tHERMES_HOME => {home}-other\\n}}\\n' ;;\n"
+        f"  gui/*/{p}env) printf 'environment = {{\\n\\tHERMES_HOME => {home.resolve()}\\n}}\\n' ;;\n"
+        f"  gui/*/{p}args) printf 'arguments = {{\\n\\t\\t/usr/bin/python3\\n\\t\\t{home}/logs/gateway.log\\n}}\\n' ;;\n"
+        f"  gui/*/{p}sibling) printf 'environment = {{\\n\\tHERMES_HOME => {home}-other\\n}}\\n' ;;\n"
+        f"  user/*/{p}user) printf 'stdout path = {home}/logs/gateway.log\\n' ;;\n"
         f"  */{p}hung) exec sleep 5; printf '{home}\\n' ;;\n"
         "  *) exit 1 ;;\n"
         "  esac ;;\n"
@@ -2038,19 +2040,18 @@ def test_hermes_close_boots_out_only_its_own_launchd_jobs(tmp_path, monkeypatch)
     log = _fake_launchctl(tmp_path / "bin", home)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(A.sys, "platform", "darwin")
-    monkeypatch.setattr(A, "LAUNCHCTL_SECONDS", 0.5)  # the hung job's print times out: left alone
+    monkeypatch.setattr(A, "LAUNCHCTL_SECONDS", 1.0)  # the hung job's print times out (in both domains): left alone
     p = "com.nousresearch.hermes.runtime."
-    assert A.boot_out_home_jobs(home) == [f"{p}env", f"{p}args"]
-    uid = os.getuid()
-    assert log.read_text().split() == [f"gui/{uid}/{p}env", f"gui/{uid}/{p}args"]
-    # HermesSession.close boots them out, after stopping the gateway
+    assert A.boot_out_home_jobs(home) == [f"{p}env", f"{p}args", f"{p}user"]
+    uid = os.getuid()  # also the user domain: a Mac without a GUI login (SSH, a CI runner)
+    assert log.read_text().split() == [f"gui/{uid}/{p}env", f"gui/{uid}/{p}args", f"user/{uid}/{p}user"]
+    # HermesSession.close boots them out after stopping the gateway, and counts them
     monkeypatch.setattr("onchainbench.pricing.openrouter_prices", lambda: {})
     monkeypatch.setattr(A, "stop_home_processes", lambda h: [])
     seen = []
-    monkeypatch.setattr(A, "boot_out_home_jobs", seen.append)
+    monkeypatch.setattr(A, "boot_out_home_jobs", lambda h: seen.append(h) or ["a", "b"])
     h = A.HermesSession(_fake_t(tmp_path / "h"), "hermes", "openrouter/m", 30)
-    h.close()
-    assert seen == [h.home]
+    assert h.close().extra["booted_out_jobs"] == 2 and seen == [h.home]
 
 
 @sh_stub
@@ -2303,6 +2304,10 @@ def test_a_trial_dir_with_read_only_entries_is_removed(tmp_path):
     (sub / "file").write_text("x")
     (sub / "file").chmod(0o444)
     (sub / "link").symlink_to(outside)  # never followed: what it points at keeps its mode
+    ro = tmp_path / "ro-file"
+    ro.write_text("x")
+    ro.chmod(0o444)
+    os.link(ro, sub / "hardlink")  # one inode inside and out: only dirs are made writable, so it keeps its mode
     sub.chmod(0o500)
     (trial / "a" / "locked").mkdir()
     (trial / "a" / "locked").chmod(0)  # not even listable
@@ -2310,12 +2315,26 @@ def test_a_trial_dir_with_read_only_entries_is_removed(tmp_path):
         run.remove_tree(trial)
         assert not trial.exists()
         assert stat.S_IMODE(outside.stat().st_mode) == 0o555 and (outside / "f").exists()
+        assert stat.S_IMODE(ro.stat().st_mode) == 0o444
         run.remove_tree(trial)  # gone already: nothing to do, no error
+        # the trial dir itself a symlink: the link goes, what it points at is neither walked nor re-moded
+        inner = outside / "ro"
+        outside.chmod(0o755)
+        inner.mkdir()
+        (inner / "g").write_text("x")
+        inner.chmod(0o500)
+        outside.chmod(0o555)
+        trial.symlink_to(outside)
+        run.remove_tree(trial)
+        assert not os.path.lexists(trial) and (inner / "g").exists()
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o555 and stat.S_IMODE(inner.stat().st_mode) == 0o500
     finally:
         outside.chmod(0o755)
+        if (outside / "ro").exists():
+            (outside / "ro").chmod(0o755)
 
 
-def test_the_end_of_run_cleanup_runs_when_the_run_raises(tmp_path, monkeypatch):
+def test_the_end_of_run_cleanup_runs_when_the_run_raises(tmp_path, monkeypatch, capsys):
     """A run that raised (or was stopped by SIGTERM, as Ctrl-C) skipped the key and /tmp sweeps."""
     from onchainbench import run
 
@@ -2326,7 +2345,8 @@ def test_the_end_of_run_cleanup_runs_when_the_run_raises(tmp_path, monkeypatch):
         calls.clear()
         with pytest.raises(err), run.end_of_run(set(), tmp_path, "abc123", keyed=True) as swept:
             raise err
-        assert calls == [("tmp", "abc123"), ("keys", "abc123")] and swept == ["x"]
+        # the keys first: a second Ctrl-C during the file move can't skip them
+        assert calls == [("keys", "abc123"), ("tmp", "abc123")] and swept == ["x"]
     calls.clear()
     with run.end_of_run(set(), tmp_path, "abc123", keyed=False) as swept:  # no keyed arm: no key sweep
         pass
@@ -2337,27 +2357,45 @@ def test_the_end_of_run_cleanup_runs_when_the_run_raises(tmp_path, monkeypatch):
 
     monkeypatch.setattr(run, "tmp_sweep", boom)
     monkeypatch.setattr(A, "sweep_trial_keys", boom)
+    capsys.readouterr()
     with pytest.raises(RuntimeError, match="the run's"), run.end_of_run(set(), tmp_path, "t", keyed=True):
         raise RuntimeError("the run's")  # a failing cleanup never hides the run's own error
+    out = capsys.readouterr().out  # but says so, and how to finish it
+    assert "WARNING: deleting this run's per-trial OpenRouter keys failed (OSError('disk'))" in out
+    assert "WARNING: moving this run's leftovers out of /tmp failed (OSError('disk'))" in out
+    assert out.count("--sweep-leftovers") == 2
 
 
 def test_sigterm_takes_the_ctrl_c_path(monkeypatch):
+    import threading
+
     from onchainbench import run
 
     old = signal.getsignal(signal.SIGTERM)
-    try:
-        monkeypatch.setattr(run, "sweep_leftovers", lambda: 0)
-        assert run.main(["--sweep-leftovers"]) == 0
-        assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
-        with pytest.raises(KeyboardInterrupt):
-            signal.raise_signal(signal.SIGTERM)
-        signal.signal(signal.SIGTERM, old)
-        import threading
+    seen = []
 
-        t = threading.Thread(target=run.sigterm_as_ctrl_c)  # off the main thread: no handler can be set, no error
+    def during_the_run():
+        seen.append(signal.getsignal(signal.SIGTERM))
+        try:
+            signal.raise_signal(signal.SIGTERM)
+        except KeyboardInterrupt:
+            seen.append("ctrl-c")
+        return 0
+
+    try:
+        monkeypatch.setattr(run, "sweep_leftovers", during_the_run)
+        assert run.main(["--sweep-leftovers"]) == 0
+        assert seen == [signal.default_int_handler, "ctrl-c"]
+        assert signal.getsignal(signal.SIGTERM) is old  # put back once main returns: a library caller is unchanged
+
+        def off_main():
+            with run.sigterm_as_ctrl_c():  # no handler can be set off the main thread: nothing changes, no error
+                seen.append(signal.getsignal(signal.SIGTERM))
+
+        t = threading.Thread(target=off_main)
         t.start()
         t.join()
-        assert signal.getsignal(signal.SIGTERM) is old
+        assert seen[-1] is old
     finally:
         signal.signal(signal.SIGTERM, old)
 

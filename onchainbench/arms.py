@@ -1373,12 +1373,14 @@ def _launchctl(*args: str) -> str:
 
 def boot_out_home_jobs(home: Path) -> list[str]:
     """On macOS, unload the launchd jobs a Hermes run under this HERMES_HOME left loaded. Its gateway runs as a job
-    in the user's gui domain; stopping the gateway (`stop_home_processes`) leaves the job loaded, and its launchd
-    environment holds the trial's OpenRouter key, readable with `launchctl print`. Only jobs whose arguments or
-    environment name this home are booted out, so another Hermes on the machine is untouched. Never raises."""
+    in the user's gui domain (the user domain without a GUI login); stopping the gateway (`stop_home_processes`)
+    leaves the job loaded, and its launchd environment holds the trial's OpenRouter key, readable with `launchctl
+    print`. A job is booted out only if its whole `launchctl print` output names this home: its program and
+    arguments, stdout and stderr paths, and inherited and default environment. Everything of a Hermes job under the
+    home is this trial's, so another Hermes on the machine is untouched. Never raises."""
     if sys.platform != "darwin":
         return []
-    domain = f"gui/{os.getuid()}"
+    uid = os.getuid()
     # the home exactly: followed by a path separator, whitespace, a quote or the end, never a longer sibling's name
     names = re.compile("|".join(re.escape(h) + r"(?=[/\s\"']|$)" for h in {str(home), str(Path(home).resolve())}), re.M)
     labels = [
@@ -1388,9 +1390,12 @@ def boot_out_home_jobs(home: Path) -> list[str]:
     ]
     booted = []
     for label in labels:
-        if names.search(_launchctl("print", f"{domain}/{label}")):
-            _launchctl("bootout", f"{domain}/{label}")
-            booted.append(label)
+        for target in (f"gui/{uid}/{label}", f"user/{uid}/{label}"):  # the first domain that has the job
+            if out := _launchctl("print", target):
+                if names.search(out):
+                    _launchctl("bootout", target)
+                    booted.append(label)
+                break
     return booted
 
 
@@ -1563,7 +1568,7 @@ class HermesSession(CountsCallsLive, RecordsTranscript, Session):
 
     def close(self) -> Stats:
         self.stats.extra["stopped_leftovers"] = len(stop_home_processes(self.home))
-        boot_out_home_jobs(self.home)
+        self.stats.extra["booted_out_jobs"] = len(boot_out_home_jobs(self.home))
         self.key.close()
         return self.stats
 

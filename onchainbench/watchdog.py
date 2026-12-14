@@ -64,13 +64,35 @@ def run_turn(session, text: str, seconds: float):
 
     procs = isolation.TurnProcs()
     th, box = _start(lambda: session.send(text), procs)
-    th.join(seconds)
+    with _LIVE_LOCK:
+        _LIVE[id(procs)] = (session, procs)
+    try:
+        th.join(seconds)
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.pop(id(procs), None)
     if not th.is_alive():
         return _result(box)
     procs.closed = True  # before the kill: nothing new starts while the old is killed
     interrupt(session, procs)
     th.join(KILL_GRACE_S)
     return Overrun(seconds, abandoned=th.is_alive())
+
+
+_LIVE: dict[int, tuple] = {}  # the turns running now: (session, procs), for interrupt_all
+_LIVE_LOCK = threading.Lock()
+
+
+def interrupt_all() -> int:
+    """Ctrl-C or SIGTERM: kill what every running turn started, as at an overrun, so the agents stop spending at
+    once instead of the run waiting out their turns. Those turns can start no process from then on. Returns how many
+    turns were interrupted."""
+    with _LIVE_LOCK:
+        live = list(_LIVE.values())
+    for session, procs in live:
+        procs.closed = True
+        interrupt(session, procs)
+    return len(live)
 
 
 def interrupt(session, procs: list) -> None:
