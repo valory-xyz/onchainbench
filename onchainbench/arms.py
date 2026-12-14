@@ -1401,6 +1401,48 @@ def stop_home_processes(home: Path) -> list[int]:
     return pids
 
 
+HERMES_LAUNCHD_PREFIX = "com.nousresearch.hermes.runtime."  # the launchd jobs Hermes's gateway runs as on macOS
+LAUNCHCTL_SECONDS = 5
+
+
+def _launchctl(*args: str) -> str:
+    """launchctl's output, or "" if it failed or hung: the job cleanup is best effort."""
+    try:
+        return subprocess.run(
+            ["launchctl", *args], capture_output=True, text=True, timeout=LAUNCHCTL_SECONDS, check=False
+        ).stdout
+    except (OSError, subprocess.SubprocessError):  # missing or hung: the cleanup never fails a trial's close
+        return ""
+
+
+def boot_out_home_jobs(home: Path) -> list[str]:
+    """On macOS, unload the launchd jobs a Hermes run under this HERMES_HOME left loaded. Its gateway runs as a job
+    in the user's gui domain (the user domain without a GUI login); stopping the gateway (`stop_home_processes`)
+    leaves the job loaded, and its launchd environment holds the trial's OpenRouter key, readable with `launchctl
+    print`. A job is booted out only if its whole `launchctl print` output names this home: its program and
+    arguments, stdout and stderr paths, and inherited and default environment. Everything of a Hermes job under the
+    home is this trial's, so another Hermes on the machine is untouched. Never raises."""
+    if sys.platform != "darwin":
+        return []
+    uid = os.getuid()
+    # the home exactly: followed by a path separator, whitespace, a quote or the end, never a longer sibling's name
+    names = re.compile("|".join(re.escape(h) + r"(?=[/\s\"']|$)" for h in {str(home), str(Path(home).resolve())}), re.M)
+    labels = [
+        cols[-1]
+        for line in _launchctl("list").splitlines()
+        if (cols := line.split()) and cols[-1].startswith(HERMES_LAUNCHD_PREFIX)
+    ]
+    booted = []
+    for label in labels:
+        for target in (f"gui/{uid}/{label}", f"user/{uid}/{label}"):  # the first domain that has the job
+            if out := _launchctl("print", target):
+                if names.search(out):
+                    _launchctl("bootout", target)
+                    booted.append(label)
+                break
+    return booted
+
+
 def hermes_mcp_problem() -> str | None:
     """Why the vendored Hermes can't load an MCP server, or None. Its `mcp` SDK is an optional extra; without it
     Connect's tools never appear and Hermes hand-rolled JSON-RPC to the endpoint in every open-set trial."""
@@ -1570,6 +1612,7 @@ class HermesSession(CountsCallsLive, RecordsTranscript, Session):
 
     def close(self) -> Stats:
         self.stats.extra["stopped_leftovers"] = len(stop_home_processes(self.home))
+        self.stats.extra["booted_out_jobs"] = len(boot_out_home_jobs(self.home))
         self.key.close(self.stats)
         return self.stats
 
