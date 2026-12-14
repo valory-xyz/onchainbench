@@ -145,6 +145,7 @@ def test_every_arm_s_command_line_and_environment_match_the_snapshot(tmp_path, m
     monkeypatch.setattr(os, "environ", dict(ENV))
     monkeypatch.setattr(pricing, "_PRICES", {MODEL: PRICE})
     monkeypatch.setattr(A, "_find_bin", lambda kind: f"/opt/bin/{A.CLI_BINS[kind][0]}")
+    monkeypatch.setattr(A, "boot_out_home_jobs", lambda home: [])  # macOS's launchctl calls aren't the arm's
     monkeypatch.setattr("onchainbench.raw_key.ensure_patched", lambda: Path("/opt/evm-mcp/index.js"))
     monkeypatch.setattr("onchainbench.raw_key.broker_for", lambda t: ("http://127.0.0.1:7100/mcp/", "btok"))
     got = {arm: record(arm, tmp_path / str(i), monkeypatch) for i, arm in enumerate(ARMS)}

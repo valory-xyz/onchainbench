@@ -26,6 +26,7 @@ def _short_clock(monkeypatch):
     monkeypatch.setattr(W, "KILL_GRACE_S", 0.5)
     yield
     subprocess.Popen = I._ORIG_POPEN
+    W.allow_turns()  # a test that stopped the turns leaves none refused for the next
 
 
 class Hangs(A.Session):
@@ -95,6 +96,43 @@ def test_an_exception_in_the_turn_reaches_the_runner_as_before():
 
     with pytest.raises(KeyError):
         W.run_turn(Boom(), "go", 5)
+
+
+def test_ctrl_c_kills_the_running_turns_at_once():
+    """SIGTERM or Ctrl-C: the turns in flight are killed as at an overrun, not waited out (up to the wall clock)."""
+    released = threading.Event()
+
+    class Waiting(Quick):
+        def send(self, text):
+            released.wait(10)
+            return "stopped" if released.is_set() else "waited out"
+
+        def kill_agent_processes(self):
+            released.set()
+
+    out = {}
+    th = threading.Thread(target=lambda: out.update(reply=W.run_turn(Waiting(), "go", 30)))
+    th.start()
+    for _ in range(200):  # until the turn is registered
+        if W._LIVE:
+            break
+        time.sleep(0.01)
+    assert W.interrupt_all() == 1
+    th.join(5)
+    assert out["reply"] == "stopped" and not W._LIVE
+    assert W.interrupt_all() == 0  # nothing running: nothing to kill
+    # a trial that was opening its session (or waiting for the simulated user) starts no new turn after the stop
+    sent = []
+
+    class Late(Quick):
+        def send(self, text):
+            sent.append(text)
+            return "DONE"
+
+    reply = W.run_turn(Late(), "go", 30)
+    assert reply == W.STOPPED_REPLY and reply.kind == F.BENCH_ERROR and sent == [] and not W._LIVE
+    W.allow_turns()  # the next run starts: turns run again
+    assert W.run_turn(Late(), "go", 30) == "DONE" and sent == ["go"]
 
 
 def test_the_kill_goes_through_the_agent_user_under_isolation():
