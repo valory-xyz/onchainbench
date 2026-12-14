@@ -368,6 +368,10 @@ adapters"; the stacks in the table that meet the rule are candidates.
     beside it, and the two are compared.
 - **Every agent reports cost, latency, tokens and its auditable surface.** Each trial's cost says where it comes from:
   billed by the provider, the harness's own figure, or an estimate at the pinned provider's prices (README, "Costs").
+  A trial on its own OpenRouter key (a provisioning key is set) records what that key was billed, read just before
+  the key is deleted, so a turn killed before its harness reported usage still costs what it spent; the harness's
+  figure is kept beside it (`cost_usd_reported`). Without a key of its own, or when the key can't be read, the
+  harness's figure is the cost and the trial is marked `cost_estimated`.
   Where a run gives each arm its own shards, the OpenRouter key's spend over them, less the bench's own judge and
   simulated-user calls, is the arm's billed cost, shared out over its trials by tokens (`billed-apportioned`); the
   estimate is kept beside it.

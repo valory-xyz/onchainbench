@@ -284,6 +284,7 @@ def session_result(s, st: A.Stats, t: T, answers: list, turns_used: int, limit: 
         **st.extra,
     }
     out["cost_source"] = cost_source(st.extra)
+    out.setdefault("cost_estimated", out["cost_source"] != "billed")  # a per-trial key's arm says so itself
     if failed:
         out["failure"] = failed[0]
     if t.persona:

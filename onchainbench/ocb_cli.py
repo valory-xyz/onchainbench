@@ -305,11 +305,12 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
         self.stats.extra["resumes"] = self.stats.extra.get("resumes", 0) + 1
 
     def close(self) -> Stats:
-        """The session files go where the run keeps them (copied as the agent reads them), the key is deleted."""
+        """The session files go where the run keeps them (copied as the agent reads them), the key is deleted (its
+        billed usage recorded as the trial's cost first)."""
         from onchainbench import isolation
 
         if self.key is not None:
-            self.key.close()
+            self.key.close(self.stats)
         src = self.stats.extra.get("session")
         if self.dest is not None and src:
             try:

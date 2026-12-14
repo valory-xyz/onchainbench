@@ -793,6 +793,7 @@ def _claude_totals(d: dict) -> tuple[dict, list[int] | None]:
 
 
 OR_KEYS_URL = "https://openrouter.ai/api/v1/keys"
+BILL_SETTLE_S = (1.0, 5)  # a trial key's usage at close: read every second until it stops changing, up to 5 times
 
 
 def _or_api(method: str, url: str, token: str, body: dict | None = None) -> dict:
@@ -838,7 +839,45 @@ class TrialKey:
         """The one model key the CLI gets: the trial key, or the main key when uncapped (open-set runs)."""
         return {"OPENROUTER_API_KEY": self.key or os.environ.get("OPENROUTER_API_KEY", "")}
 
-    def close(self) -> None:
+    def billed(self) -> tuple[float | None, bool]:
+        """What OpenRouter billed on the trial key so far (USD, its credit usage plus its BYOK usage, which counts in
+        the key's limit too) and whether the reading settled. OpenRouter can count usage after a delay, so the key is
+        read until two readings agree, for a few seconds at most (BILL_SETTLE_S); (None, False) if it can't be read."""
+
+        def read() -> float | None:
+            try:
+                d = _or_api("GET", f"{OR_KEYS_URL}/{self.hash}", self.prov)["data"]
+                return float(d["usage"]) + float(d.get("byok_usage") or 0.0)
+            except Exception:  # noqa: BLE001 - a failed reading falls back to the harness's figure
+                return None
+
+        last = read()
+        wait, tries = BILL_SETTLE_S
+        while last is not None and tries > 0:
+            time.sleep(wait)
+            now, tries = read(), tries - 1
+            if now is None or now == last:
+                return last, True
+            last = now
+        return last, False
+
+    def settle(self, stats: Stats) -> None:
+        """The trial's cost: what its own key was billed, read before the key is deleted. The harness's figure stays
+        in `cost_usd_reported`. Without a key of its own, or when the key can't be read (or reads 0 although the
+        trial made model calls: OpenRouter hasn't counted them yet), the harness's figure stays, `cost_estimated`."""
+        stats.extra["cost_usd_reported"] = stats.cost_usd
+        usage, settled = self.billed() if self.hash else (None, False)
+        if usage is None or (usage == 0 and (stats.model_calls or stats.cost_usd)):
+            stats.extra["cost_estimated"] = True
+            return
+        stats.cost_usd, stats.extra["cost_source"], stats.extra["cost_estimated"] = usage, "billed", False
+        if not settled:  # still rising at the last reading: what was counted by then
+            stats.extra["cost_billed_unsettled"] = True
+
+    def close(self, stats: Stats | None = None) -> None:
+        """Delete the key; with the session's stats, record the trial's billed cost first (`settle`)."""
+        if stats is not None and (self.hash or not self.key):  # a key already deleted was settled then
+            self.settle(stats)
         if self.hash:
             h, self.hash = self.hash, None
             # a key left behind is capped anyway; never fail the trial over it
@@ -962,7 +1001,7 @@ class CodexSession(CountsCallsLive, RecordsTranscript, Session):
         self.bin = cli_bin("codex")
 
     def close(self) -> Stats:
-        self.key.close()
+        self.key.close(self.stats)
         return self.stats
 
     def send(self, text: str) -> str:
@@ -1185,7 +1224,7 @@ class OpenClawSession(CountsCallsLive, RecordsTranscript, Session):
         self.env: dict = {}  # set with the config, at the first turn
 
     def close(self) -> Stats:
-        self.key.close()
+        self.key.close(self.stats)
         return self.stats
 
     def _mcp_server(self) -> dict:
@@ -1526,7 +1565,7 @@ class HermesSession(CountsCallsLive, RecordsTranscript, Session):
 
     def close(self) -> Stats:
         self.stats.extra["stopped_leftovers"] = len(stop_home_processes(self.home))
-        self.key.close()
+        self.key.close(self.stats)
         return self.stats
 
     def send(self, text: str) -> str:

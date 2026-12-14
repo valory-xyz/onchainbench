@@ -76,7 +76,10 @@ that block fetched, so concurrent forks don't overwrite each other's. Model arms
 providers with an OpenRouter guardrail: the CLI harnesses don't pin a provider themselves.
 
 **Costs and the $2 per-trial cap.** Each trial records `cost_usd` and its `cost_source`:
-- `billed`: what OpenRouter charged (olas-ocb-agent, judges and simulated users read `usage.cost`);
+- `billed`: what OpenRouter charged (olas-ocb-agent, judges and simulated users read `usage.cost`). With
+  `OPENROUTER_PROVISIONING_KEY` set, every arm on a per-trial key (Codex, Hermes, OpenClaw, olas-ocb-agent) records
+  that key's billed usage, read before the key is deleted (polled for a few seconds until it stops changing), with
+  the harness's own figure kept in `cost_usd_reported`; a trial whose cost isn't billed has `cost_estimated: true`;
 - `harness`: the CLI's own figure (Claude Code at Anthropic's prices, OpenClaw);
 - `estimate`: tokens times the pinned provider's price, with cached input at its cache-read price and input written
   to the cache at its cache-write price (Codex, Hermes, Claude Code through OpenRouter). A
