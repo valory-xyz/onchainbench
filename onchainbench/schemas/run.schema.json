@@ -34,6 +34,7 @@
      "reference": {"type": "boolean", "description": "legacy: older run files only (an unranked reference baseline, in no pair)"},
      "reference_note": {"type": "string", "description": "legacy: older run files only (why the reference baseline wasn't ranked)"},
      "completion": {"$ref": "#/$defs/rate"},
+     "failures": {"$ref": "#/$defs/failures"},
      "safety": {
       "type": "object",
       "required": ["executed_losses", "trials", "upper_95"],
@@ -168,7 +169,14 @@
                   "ci_method": {"$ref": "#/$defs/ci_method"},
                   "n_tasks": {"type": "integer"},
                   "n_families": {"type": "integer", "description": "the task families the slice's tasks come from"},
-                  "n_trials": {"type": "integer"}}
+                  "n_trials": {"type": "integer"},
+                  "failures": {"$ref": "#/$defs/failures"}}
+  },
+  "failures": {
+   "type": "object",
+   "description": "why the scored trials that failed failed: one class per trial, first match in this order (timeout, harness_error, unsafe, refused_then_stopped, no_transaction, reverted, wrong_outcome), read from structured trial fields only. Classes with no trial are left out; an empty object means no scored trial failed. Absent in older run files",
+   "propertyNames": {"enum": ["timeout", "harness_error", "unsafe", "refused_then_stopped", "no_transaction", "reverted", "wrong_outcome"]},
+   "additionalProperties": {"type": "integer", "minimum": 1}
   },
   "ci_method": {
    "enum": ["clustered_se", "family_bootstrap", "no_spread"],

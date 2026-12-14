@@ -332,7 +332,8 @@ the bench's redaction (`onchainbench/redact.py`) removes the trial's secrets and
 
 `python -m onchainbench.publish <run> --release-url URL` writes `results/<run>/run.json` in the run schema
 (`onchainbench/schemas/run.schema.json`, the canonical copy): entries, pairs (every pair of ranked
-entries), per-trial rows, and for open runs `trajectories.jsonl`. Entries are unverified
+entries), per-trial rows, and for open runs `trajectories.jsonl`. Each entry and each of its block, chain and
+protocol slices counts its failed trials by class (`failures`; the classes are listed in `docs/METHODOLOGY.md`). Entries are unverified
 (self-reported) unless `--verified` is passed, which the maintainers do only for runs Valory produced itself. Held-out runs publish opaque
 task ids (salted with the held-out package's `PUBLIC-ID-SALT`) and no trajectories, and every file is checked for
 held-out ids and instruction text before it is written. `--upload-release TAG`, `--hf-results-repo` and
