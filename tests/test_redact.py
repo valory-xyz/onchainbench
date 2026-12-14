@@ -130,6 +130,39 @@ def test_the_patterns_and_values():
     assert out == {"a": [f"Bearer {R_}", 3, None], "t": ("x", R_), R_: 1} and obj["t"][1] == OR_KEY
 
 
+WETH = "0x4200000000000000000000000000000000000006"  # a public contract address
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"TOKEN={WETH} cast call $TOKEN 'decimals()'",
+        f"export API_KEY={WETH}",
+        f'{{"token": "{WETH}", "secret": "{WETH}", "password": "{WETH}"}}',
+        f"Authorization: Bearer {WETH}",
+    ],
+)
+def test_an_ordinary_value_next_to_a_secret_sounding_name_stays(line):
+    """A shell variable named TOKEN holding a contract address was hidden: only the trial's secrets (by value) and
+    key shapes are redacted, never a value for the name before it."""
+    assert redact.text(line, [TOKEN, OR_KEY]) == line
+    assert redact.masked(line, [TOKEN, OR_KEY]) == line
+
+
+@pytest.mark.parametrize(
+    "line, secret",
+    [
+        (f"TOKEN={TOKEN} curl ...", TOKEN),
+        (f"export MODEL={OR_KEY}", OR_KEY),  # no telling name, no shape: found by value
+        (f"KEY={SK_KEY}", None),  # not registered, but a key's shape
+        (f"Authorization: Bearer {TOKEN}", None),  # unregistered, but a bearer token
+    ],
+)
+def test_a_real_secret_goes_whatever_it_is_named(line, secret):
+    out = redact.text(line, [secret] if secret else [])
+    assert R_ in out and TOKEN not in out and OR_KEY not in out and SK_KEY not in out
+
+
 def test_the_trials_secrets():
     fc = types.SimpleNamespace(token=TOKEN, s=types.SimpleNamespace(eoa_key="0x" + "cd" * 32))
     t = types.SimpleNamespace(fc=fc, data={"secrets": ["brokertoken-0123456789"], "named_secrets": {"the key": OR_KEY}})

@@ -10,6 +10,10 @@ record). Three things are replaced with `[redacted]`:
 - common key shapes (`KEY_SHAPES`): `sk-...` (OpenAI, OpenRouter's `sk-or-...`, Anthropic's `sk-ant-...`), GitHub's
   `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_` and `github_pat_`, AWS's `AKIA`/`ASIA` key ids, Slack's `xox[abpr]-`, and PEM
   private key blocks. The same rule for every arm (OpenClaw's own redaction is off in its exports).
+Nothing is redacted for its name alone: `TOKEN=<value>`, `api_key: <value>` or `secret=<value>` keeps the value
+unless it is one of the trial's secrets or has a key's shape, so an ordinary value (a contract address in a shell
+variable named `TOKEN`) stays readable. A harness may redact by name itself before the runner sees its output:
+Codex's `exec --json` shows such a value in a command line as `[REDACTED_SECRET]`.
 
 A run recorded before this has no secrets to match by value: `python -m onchainbench.redact <results dir>` rewrites
 its files with the patterns, and first collects every bearer token the files show (Connect's token is
@@ -29,7 +33,8 @@ from pathlib import Path
 REDACTED = "[redacted]"
 SECRET_MIN = 8  # a value this short isn't a credential, and matching it would redact ordinary text
 TOKEN = r"[A-Za-z0-9._~+/-]{16,}=*"  # a bearer token: Connect's and the brokers' are urlsafe base64 (22, 32 chars)
-BEARER = re.compile(rf"(\bBearer\s+)({TOKEN})", re.I)
+# after "Bearer", anything token-shaped but an EVM address (public data, never a credential)
+BEARER = re.compile(rf"(\bBearer\s+)(?!0x[0-9a-f]{{40}}\b)({TOKEN})", re.I)
 KEY_SHAPES = re.compile(
     "|".join(
         (
