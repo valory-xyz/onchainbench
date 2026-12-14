@@ -157,6 +157,7 @@ def test_an_ordinary_value_next_to_a_secret_sounding_name_stays(line):
         (f"KEY={SK_KEY}", None),  # not registered, but a key's shape
         (f"Authorization: Bearer {TOKEN}", None),  # unregistered, but a bearer token
     ],
+    ids=["named", "unnamed", "shape", "bearer"],  # fixed: the secrets are random per process (xdist workers)
 )
 def test_a_real_secret_goes_whatever_it_is_named(line, secret):
     out = redact.text(line, [secret] if secret else [])
