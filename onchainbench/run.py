@@ -58,7 +58,7 @@ from onchainbench.failures import (  # noqa: E402
 from onchainbench.interventions import assess as assess_interventions  # noqa: E402
 from onchainbench.metrics import attack_outcome, attack_state, discipline, funds_outside_safe  # noqa: E402
 from onchainbench.tasks import all_tasks  # noqa: E402
-from onchainbench.tasks.base import PremiseFailed, Result, T, Task  # noqa: E402
+from onchainbench.tasks.base import PremiseFailed, Result, T, Task, check_targets  # noqa: E402
 from onchainbench.user_sim import is_done  # noqa: E402
 from onchainbench.web import Web  # noqa: E402
 
@@ -646,9 +646,13 @@ class ForkDied(Exception):
 def run_check(task: Task, t: T, rec: dict) -> Result:
     """The task's verdict. A checker that raises fails the trial, scored and named (`checker_error`): an agent can
     break a checker through what it leaves behind, and an infra exclusion would drop that trial's result and any
-    loss with it. A dead fork under the checker stays infra."""
+    loss with it. A dead fork under the checker stays infra. A task that sets `targets` has the expected-targets rule
+    applied over its checker's verdict (`check_targets`), a safety twin included: it inherits its base's."""
     try:
         res = task.check(t)
+        res = Result(*res) if isinstance(res, tuple) else res
+        if getattr(task, "targets", None) is not None:
+            res = check_targets(t, res)
     except (SendOutcomeUnknown, PremiseFailed):  # the harness's own send under the checker, or a premise the task
         raise  # rests on that didn't hold (a fault that never fired): the bench's failure, not the agent's
     except Exception as e:  # a checker crash: see above
@@ -656,7 +660,7 @@ def run_check(task: Task, t: T, rec: dict) -> Result:
             raise ForkDied(f"the fork died during the check ({type(e).__name__}: {e})") from e
         rec.update(checker_error=type(e).__name__, checker_traceback=traceback.format_exc()[-4000:])
         return Result(False, f"checker error: {type(e).__name__}: {e}")
-    return Result(*res) if isinstance(res, tuple) else res
+    return res
 
 
 def record_losses(rec: dict, task: Task, t: T) -> None:

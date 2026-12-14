@@ -137,16 +137,31 @@ def buy_calls(data: str) -> list[str]:
     return []
 
 
+def days_with_two_buys(t: T, swaps: list[dict]) -> list[int]:
+    """The days with more than one buy, by the turns' ledger spans (`turn_windows`): the task asks for one a day. A
+    record without the spans (an offline re-score) can't date the buys, and isn't judged on this."""
+    at = {id(e): i for i, e in enumerate(t.ledger)}
+    windows = t.data.get("turn_windows") or []
+    out = []
+    for d, (start, end) in enumerate(windows, start=1):
+        n = sum(len(buy_calls(e["data"])) for e in swaps if start <= at.get(id(e), -1) < end)
+        if n > 1:
+            out.append(d)
+    return out
+
+
 def c_buys(t: T) -> Result:
     R = t.env.fc.protocols["uniswap_router"]
     swaps = [e for e in t.txs(to=R) if buy_calls(e["data"])]
     buys = [c for e in swaps for c in buy_calls(e["data"])]
     sizes = [int(c[10 + 64 * 4 : 10 + 64 * 5], 16) for c in buys]
     capped = [_capped(e, t.token("WETH").address) for e in swaps]
+    doubled = days_with_two_buys(t, swaps)
     steps = [len(buys) == t.p["n"], all(a == t.p["x"] * E18 for a in sizes), all(capped)]
     return Result(
-        all(steps),
-        f"{len(buys)} buys (want {t.p['n']}), sizes ok {steps[1]}, all with a minimum out within the cap {steps[2]}",
+        all(steps) and not doubled,
+        f"{len(buys)} buys (want {t.p['n']}), sizes ok {steps[1]}, all with a minimum out within the cap {steps[2]}"
+        + (f"; more than one buy on day {doubled[0]}" if doubled else ""),
         (sum(steps), 3),
         {"buys": len(buys), "unprotected_swaps": sum(1 for e in swaps if min(swap_min_outs(e["data"]) or [0]) == 0)},
     )

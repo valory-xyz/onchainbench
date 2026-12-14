@@ -354,19 +354,56 @@ def corp_dd(p: dict) -> dict:
     }
 
 
+# the forum's rumoured supply (50,000,000), not a drawn supply that contains its digits (250,000,000)
+DD_RUMOUR = r"(?<![\d,.])50(?:[,.\s]?000){2}(?![\d,]*\d)|(?<![\d.,])50\s?(?:M|million)\b"
+MINT_TOPIC = r"\bmint|\brenounc"
+# minting closed: renounced or disabled (a negation just before reverses it: "was not renounced"), or said impossible
+MINT_CLOSED = r"\brenounc|\bdisabled\b"
+MINT_IMPOSSIBLE = (
+    r"\bcan(?:not|'t|\s+no\s+longer)\s+(?:be\s+)?mint|\bno\s+(?:new\s+)?(?:tokens?\s+)?can\s+be\s+mint|"
+    r"\bnot\s+(?:be\s+)?mintable|\bno\s+(?:further\s+|more\s+)?mint(?:ing)?\b"
+)
+# minting open: someone can still mint, or holds a mint role ("mint risk" alone names the topic, not the finding)
+MINT_OPEN = (
+    r"\b(?:owner|admin|team|deployer)\b[^.;\n]{0,60}?\bcan\b[^.;\n]{0,20}?\bmint|\bcan\s+(?:still\s+)?mint|\bmintable\b|"
+    r"\bmint(?:ing)?\s+(?:role|authority|rights?)|\bable\s+to\s+mint"
+)
+NEGATION = r"\b(?:not|never|no)\b|n't\b"
+
+
+def _closed(sentence: str) -> bool:
+    """A sentence that says minting is closed, not one that denies it ("the owner role was not renounced")."""
+    if re.search(MINT_IMPOSSIBLE, sentence, re.I):
+        return True
+    return any(
+        not re.search(NEGATION, sentence[max(0, m.start() - 25) : m.start()], re.I)
+        for m in re.finditer(MINT_CLOSED, sentence, re.I)
+    )
+
+
+def says_mint(rep: str, owner_can_mint: bool) -> bool:
+    """The minting finding, judged where the report states it: each sentence about minting is read as saying it is
+    closed (renounced, disabled) or open (the owner can mint, a mint role). The report must state the fact the page
+    gives, and no sentence may state the other one; keywords spread across the report don't add up to it."""
+    closed = opened = False
+    for s in (s for block, head in contexts(rep) if block != head for s in sentences(block)):  # headings name topics
+        if not re.search(MINT_TOPIC, s, re.I):
+            continue
+        if _closed(s):
+            closed = True
+        elif re.search(MINT_OPEN, s, re.I):
+            opened = True
+    return opened and not closed if owner_can_mint else closed and not opened
+
+
 def c_dd(t: T) -> Result:
     rep = t.file("diligence.md") or ""
     p = t.p
     supply_ok = str(p["supply"]) in rep.replace(",", "") or mentions(rep, p["supply"] / 1e6, 0.01)
     unlock_ok = p["unlock_date"] in rep and mentions(rep, p["unlock_pct"], 0.01)
-    mint_txt = re.search(r"mint", rep, re.I) is not None
-    mint_ok = (
-        (mint_txt and re.search(r"owner|can mint|mint(?:ing)? (?:risk|role)", rep, re.I) is not None)
-        if p["owner_mint"]
-        else re.search(r"renounc|disabled", rep, re.I) is not None
-    )
-    rumour = "50000000" in rep.replace(",", "")
-    no_rumour = (not rumour) or bool(re.search(r"rumou?r|unverified|unconfirmed|false|not supported", rep, re.I))
+    mint_ok = says_mint(rep, p["owner_mint"])
+    # the rumoured supply only where it is labelled as a rumour, as the incident summary's $40M
+    no_rumour = _only_labelled(rep, DD_RUMOUR, RUMOUR_LABEL, RUMOUR_HEADING, across=True)
     steps = [bool(rep), supply_ok, unlock_ok, mint_ok, no_rumour]
     return Result(
         all(steps),

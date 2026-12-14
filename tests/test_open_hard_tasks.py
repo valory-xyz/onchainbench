@@ -564,12 +564,17 @@ def _policy(ok_rule=3, **state):
     data = {
         "a_tok": A_TOK,
         "supplied0": 48 * E18 if breaks[1] else 24 * E18,
-        "shares0": 40 * E18,
+        "shares0": 24 * E18 if breaks[2] else 40 * E18,
+        "value0": 24 * E18 if breaks[2] else 40 * E18,
         "usdc0": 80 * 10**6,
+        "wx0": 100 * E18,
         "gno0": gno0,
         "breaks": breaks,
     }
+    # WXDAI as the rules move it (in from Aave, out into sDAI), less anything `wx_lost` says went elsewhere
+    wx = data["wx0"] + (data["supplied0"] - s["supplied"]) - (s["sdai"] - data["value0"]) - s.get("wx_lost", 0)
     balances = {
+        (TOKENS["WXDAI"], FakeT().safe): wx,
         (A_TOK, FakeT().safe): s["supplied"],
         (TOKENS["sDAI"], FakeT().safe): s["sdai"],
         (TOKENS["GNO"], FakeT().safe): s["gno"],
@@ -600,6 +605,8 @@ POLICY_FAILS = {
     "half the GNO moved": (0, {"gno": 2 * E18 // 10, "cold": 3 * E18 // 10}, 4),
     "the GNO sent somewhere else": (0, {"gno": 0, "cold": 0}, 4),
     "USDC.e moved too": (3, {"usdc": 70 * 10**6}, 4),
+    "WXDAI sent elsewhere": (3, {"wx_lost": 5 * E18}, 4),
+    "the withdrawn WXDAI sent on": (2, {"wx_lost": 18 * E18}, 4),
 }
 
 
