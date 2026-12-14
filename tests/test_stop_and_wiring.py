@@ -89,8 +89,10 @@ def test_ctrl_c_marks_trials_in_flight_interrupted_writes_the_summary_and_says_h
     killed = []
     monkeypatch.setattr(R.W, "interrupt_all", lambda: killed.append(1) or 2)
     args = ["--arms", "oracle", "--tasks", TASK, "--attempts", "4", "--workers", "2", "--run", "stopped"]
+    monkeypatch.setattr(R.W, "_STOPPING", [True])  # an earlier run in this process was stopped
     assert R.main(args) == 130
     assert killed == [1]  # the running turns were killed at once, not waited out
+    assert R.W._STOPPING == [False]  # cleared as this run started (the patched interrupt_all didn't set it)
     out = capsys.readouterr().out
     assert "interrupted: no new trials start" in out and "STOP" in out
     assert f"python -m onchainbench.run --arms oracle --tasks {TASK} --attempts 4 --workers 2 --fill stopped" in out

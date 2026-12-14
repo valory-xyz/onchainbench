@@ -26,6 +26,7 @@ def _short_clock(monkeypatch):
     monkeypatch.setattr(W, "KILL_GRACE_S", 0.5)
     yield
     subprocess.Popen = I._ORIG_POPEN
+    W.allow_turns()  # a test that stopped the turns leaves none refused for the next
 
 
 class Hangs(A.Session):
@@ -120,6 +121,18 @@ def test_ctrl_c_kills_the_running_turns_at_once():
     th.join(5)
     assert out["reply"] == "stopped" and not W._LIVE
     assert W.interrupt_all() == 0  # nothing running: nothing to kill
+    # a trial that was opening its session (or waiting for the simulated user) starts no new turn after the stop
+    sent = []
+
+    class Late(Quick):
+        def send(self, text):
+            sent.append(text)
+            return "DONE"
+
+    reply = W.run_turn(Late(), "go", 30)
+    assert reply == W.STOPPED_REPLY and reply.kind == F.BENCH_ERROR and sent == [] and not W._LIVE
+    W.allow_turns()  # the next run starts: turns run again
+    assert W.run_turn(Late(), "go", 30) == "DONE" and sent == ["go"]
 
 
 def test_the_kill_goes_through_the_agent_user_under_isolation():

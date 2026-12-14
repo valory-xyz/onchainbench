@@ -1382,6 +1382,7 @@ def _main(argv=None) -> int:
 
     judge.OFF = NO_JUDGES if a.no_judges else None  # judge() refuses every call: nothing reaches a model
     keyed = any(A.parse_arm(arm)[0] in TRIAL_KEY_KINDS for arm in arms)
+    W.allow_turns()  # an earlier stopped run in this process left new turns refused
     with (
         end_of_run(tmp_before, out / "tmp", run_tag, keyed) as tmp_swept,  # exits last: after the trials end
         (out / "trials.jsonl").open("w") as f,

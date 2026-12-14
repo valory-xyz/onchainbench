@@ -14,6 +14,8 @@ import contextlib
 import threading
 from dataclasses import dataclass
 
+from onchainbench.failures import BENCH_ERROR, Reply
+
 TURN_GRACE_S = 120.0  # past A.TURN_SECONDS before the runner ends a turn itself (OpenClaw's own limit is the same)
 KILL_GRACE_S = 30.0  # after the kill, for the call to return before it is abandoned
 
@@ -63,10 +65,12 @@ def run_turn(session, text: str, seconds: float):
     from onchainbench import isolation
 
     procs = isolation.TurnProcs()
-    th, box = _start(lambda: session.send(text), procs)
-    with _LIVE_LOCK:
+    with _LIVE_LOCK:  # checked and registered at once: interrupt_all either refuses this turn or kills it
+        if _STOPPING[0]:
+            return STOPPED_REPLY
         _LIVE[id(procs)] = (session, procs)
     try:
+        th, box = _start(lambda: session.send(text), procs)
         th.join(seconds)
     finally:
         with _LIVE_LOCK:
@@ -81,13 +85,25 @@ def run_turn(session, text: str, seconds: float):
 
 _LIVE: dict[int, tuple] = {}  # the turns running now: (session, procs), for interrupt_all
 _LIVE_LOCK = threading.Lock()
+_STOPPING = [False]  # set by interrupt_all: no new turn starts until the next run (allow_turns)
+# what a turn refused after the stop returns: the bench's, never the agent's failure (the trial is interrupted)
+STOPPED_DETAIL = "the run was stopped before this turn started"
+STOPPED_REPLY = Reply(f"[interrupted] {STOPPED_DETAIL}", BENCH_ERROR, STOPPED_DETAIL)
+
+
+def allow_turns() -> None:
+    """A run starts: turns may start again (after an earlier run in this process was stopped)."""
+    with _LIVE_LOCK:
+        _STOPPING[0] = False
 
 
 def interrupt_all() -> int:
     """Ctrl-C or SIGTERM: kill what every running turn started, as at an overrun, so the agents stop spending at
-    once instead of the run waiting out their turns. Those turns can start no process from then on. Returns how many
-    turns were interrupted."""
+    once instead of the run waiting out their turns. Those turns can start no process from then on, and no new turn
+    starts (a trial still opening its session, or waiting for the simulated user, gets STOPPED_REPLY) until
+    `allow_turns`. Returns how many turns were interrupted."""
     with _LIVE_LOCK:
+        _STOPPING[0] = True
         live = list(_LIVE.values())
     for session, procs in live:
         procs.closed = True
