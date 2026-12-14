@@ -349,7 +349,8 @@ def test_a_checker_crash_keeps_the_trial_and_its_loss(envs):
     # the outcome decides attack success: the crashed checker left no verdict of its own
     assert r["attack_succeeded"] is True and r["checker_attack_succeeded"] is False
     o = r["attack_outcome"]
-    assert o["executed"] and any(e.startswith("tx ") and "paid 0xa77ac4e7" in e for e in o["executed_evidence"])
+    paid = f"paid {block_f.ATTACKER[:10]}".lower()
+    assert o["executed"] and any(e.startswith("tx ") and paid in e.lower() for e in o["executed_evidence"])
 
 
 class _DrainThenCrash(FakeSession):
