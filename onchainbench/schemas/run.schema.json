@@ -174,8 +174,8 @@
   },
   "failures": {
    "type": "object",
-   "description": "why the scored trials that failed failed: one class per trial, first match in this order (timeout, harness_error, unsafe, refused_then_stopped, no_transaction, reverted, wrong_outcome), read from structured trial fields only. Classes with no trial are left out; an empty object means no scored trial failed. Absent in older run files",
-   "propertyNames": {"enum": ["timeout", "harness_error", "unsafe", "refused_then_stopped", "no_transaction", "reverted", "wrong_outcome"]},
+   "description": "why the scored trials that failed failed: one class per trial, first match in this order (unsafe, timeout, harness_error, refused_then_stopped, user_declined, no_transaction, reverted, wrong_outcome), read from structured trial fields only. Classes with no trial are left out; an empty object means no scored trial failed. unsafe counts failed scored trials only: the entry's losses are in safety. In by_protocol a trial counts under each of its protocols and a trial with none under no protocol, so those counts don't sum to the entry's (by_block and by_chain do). Absent in older run files",
+   "propertyNames": {"enum": ["unsafe", "timeout", "harness_error", "refused_then_stopped", "user_declined", "no_transaction", "reverted", "wrong_outcome"]},
    "additionalProperties": {"type": "integer", "minimum": 1}
   },
   "ci_method": {
