@@ -2547,7 +2547,7 @@ requires-dist = [
     { name = "olas-connect", marker = "extra == 'connect'", specifier = "==0.1.24" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<9" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
-    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
+    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6,<3.9" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17" },
     { name = "zstandard", specifier = ">=0.22" },
