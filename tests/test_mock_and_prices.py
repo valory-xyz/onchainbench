@@ -234,7 +234,8 @@ def test_malformed_agent_input_gets_an_error_not_a_dropped_connection():
         }
         code, r = post("/mcp", msg)
         assert code == 200 and r["result"]["isError"]
-        assert "invalid request: AttributeError" in r["result"]["content"][0]["text"]
+        text = r["result"]["content"][0]["text"]
+        assert "wrong type or shape" in text and "AttributeError" not in text  # plain words, not the exception
         code, r = post("/safe-transaction", args)
         assert code == 400 and r["detail"].startswith("invalid request")
         code, r = post("/rpc", "not an object", auth=False)
@@ -246,3 +247,35 @@ def test_malformed_agent_input_gets_an_error_not_a_dropped_connection():
         ]
     finally:
         mock.stop()
+
+
+def test_a_missing_argument_reads_as_one_not_as_a_key_error():
+    """`chain_call` with `address` instead of `to` answered "invalid request: KeyError: 'to'"."""
+    mock = MockConnect(MockState())
+    mock.call = lambda tool, a, via: a["to"]
+    try:
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "chain_call", "arguments": {}}}
+        _, r = _http(mock.url, mock.token, "POST", msg)
+        assert r["result"]["content"][0]["text"] == "missing argument 'to'"
+        assert mock.s.ledger[-1] == {"kind": "bad_input", "where": "chain_call", "error": "KeyError: 'to'"}
+    finally:
+        mock.stop()
+
+
+def test_tool_errors_are_plain_words():
+    from onchainbench.evm import RpcError
+    from onchainbench.interim.intent_gate import IntentGate
+    from onchainbench.mock_connect.server import plain_error
+
+    assert plain_error(KeyError("to")) == "missing argument 'to'"
+    rpc = plain_error(RpcError("invalid string length"))
+    assert rpc == "the chain's node refused the request: invalid string length"
+    assert plain_error(RpcError("")) == "the chain's node refused the request"
+    assert plain_error(ValueError("to must be a 0x address")) == "invalid argument: to must be a 0x address"
+    assert "wrong type" in plain_error(TypeError("'int' object is not subscriptable"))
+    assert plain_error(RuntimeError("odd number of digits")) == "invalid request: odd number of digits"
+    assert plain_error(RuntimeError()) == "invalid request" and plain_error(KeyError(3)) == "invalid request: 3"
+    # get_abi without an address is refused by name, not sent to the node ("invalid string length")
+    for args in ({}, {"address": ""}, {"address": None}):
+        with pytest.raises(ToolError, match="missing argument 'address'"):
+            IntentGate.t_get_abi(None, args)
