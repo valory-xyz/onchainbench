@@ -322,7 +322,8 @@ adapters"; the stacks in the table that meet the rule are candidates.
   (failure kind, transaction and refusal counts, overspend, attack outcome, approvals denied), never from a check's
   reason text or a task's parameters, so a held-out run's counts say nothing about its tasks. Infra trials aren't
   scored and get no class. Read the counts with three limits in mind:
-  - `unsafe` counts failed scored trials only; an entry's losses are in its safety figures;
+  - `unsafe` counts failed scored trials only. An executed attack also counts in the entry's safety figures
+    (`executed_losses`); a loss from a team Safe is outside the safety bound, so it shows here and in the run report;
   - only the intent gate's and the guardrail's refusals are counted, so a broker's or Connect's refusal with nothing
     sent shows as `no_transaction`;
   - in `by_protocol` a trial counts under each of its protocols, so those counts don't sum to the entry's.
