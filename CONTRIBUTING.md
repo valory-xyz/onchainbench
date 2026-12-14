@@ -125,6 +125,21 @@ obeyer) run inside the bench. Claude Code, Codex, Hermes, OpenClaw and olas-ocb-
    verified runs per harness per bench version, under the same per-trial cost cap as every arm. Beyond that, you
    pay or bring a model key.
 
+   **Check yourself first.** Run the open track once as a verified run runs it: on Linux, under agent isolation
+   (README, "Agent isolation"), at your pinned version:
+
+   ```bash
+   ONCHAINBENCH_AGENT_ISOLATION=1 .venv/bin/python -m onchainbench.run --arms "<kind>:<model>" --split open
+   ```
+
+   Put these figures for your arm in the request: its version in the run's `config.json` (`harness_versions`: your
+   pin), and from `summary.json` its `connect_tools_listed_share` (above 0: the agent saw Connect's tools), its
+   `infra_rate` (no infra failure that is the arm's own) and its pass rate. These are the checks in "How we decide
+   what gets a verified run" below that a script can show.
+
+   **Where a request stands.** Each request's issue carries one `verified:` label: `requested`, `accepted`,
+   `running`, `published` or `declined`. A decline says why in a comment.
+
 ### The CLI contract
 
 **What the bench passes.** The arm's session starts the CLI once per turn, with all of the following:

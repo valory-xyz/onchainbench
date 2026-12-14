@@ -339,8 +339,8 @@ held-out ids and instruction text before it is written. `--upload-release TAG`, 
 `--hf-trajectories-repo` attach and upload the files (the `publish` extra).
 
 Every published run is verifiable. `publish` also writes `SHA256SUMS` (the `sha256sum` format) over `config.json`,
-`trials.jsonl`, `summary.json`, `inspect/*.json`, `trajectories.jsonl` and `run.json` (`sessions/` and the raw
-transcripts aren't covered yet), and `run.json` carries the sums of the others as `artifacts_sha256`. The release gets
+`trials.jsonl`, `summary.json`, `inspect/*.json`, `trajectories.jsonl` and `run.json` (not `sessions/` and the raw
+transcripts: they aren't part of the score, and fill passes leave replaced attempts there), and `run.json` carries the sums of the others as `artifacts_sha256`. The release gets
 `run.json`, `trajectories.jsonl` and `SHA256SUMS`; on Hugging Face they keep those names under `runs/<run>/` (the
 results dataset holds `run.json` and `SHA256SUMS`, the trajectories dataset `trajectories.jsonl`). The other files
 stay in the run's archive, private for a held-out run, and the public `run.json` commits to them until its tasks
