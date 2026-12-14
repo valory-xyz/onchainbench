@@ -144,7 +144,8 @@ and `step_limit_enforcement` records how each gets it (Codex and OpenClaw have n
 `pe2-<run tag>-<random>`: opaque, so they say nothing about the task. Its per-trial keys are named after them. At its
 end a run deletes only its own keys and moves only its own leftovers from the shared `/tmp` into `results/<run>/tmp`,
 so overlapping runs never take each other's live keys or workspaces. Under agent isolation, each trial's agent files
-in `/tmp` are kept by trial. Leftovers of killed runs are cleaned only on request:
+in `/tmp` are kept by trial. This cleanup runs however the run ends: on an error, Ctrl-C or SIGTERM (which takes
+Ctrl-C's path). SIGKILL can't be caught: leftovers of killed runs are cleaned only on request,
 `python -m onchainbench.run --sweep-leftovers`, while no other run is going on.
 
 ## How a trial runs

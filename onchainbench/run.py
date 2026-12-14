@@ -23,6 +23,7 @@ import os
 import random
 import shlex
 import shutil
+import signal
 import stat
 import sys
 import tempfile
@@ -639,6 +640,47 @@ def tmp_sweep(before: set[str], dest: Path, root: Path | None = None, run_tag: s
     return moved
 
 
+def remove_tree(path: Path) -> None:
+    """Remove a trial dir, best effort: never raises. Agents leave read-only dirs and files, which a plain
+    `rmtree(ignore_errors=True)` silently leaves behind; what the first pass couldn't remove is made user-writable
+    (never through a symlink, so nothing outside the tree changes) and removed again."""
+    shutil.rmtree(path, ignore_errors=True)
+    if not os.path.lexists(path):
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(path, os.lstat(path).st_mode | stat.S_IRWXU)
+    for root, dirs, files in os.walk(path):  # top down: a dir is made readable and writable before it's listed
+        for p in (os.path.join(root, n) for n in dirs + files):
+            with contextlib.suppress(OSError):
+                if not os.path.islink(p):
+                    os.chmod(p, os.lstat(p).st_mode | stat.S_IRWXU)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def end_of_run(tmp_before: set[str], dest: Path, run_tag: str, keyed: bool):
+    """A run's cleanup, however the run ends: returned, raised, or stopped by Ctrl-C or SIGTERM (which `main` maps to
+    Ctrl-C). Its leftovers in the shared /tmp move into its results (yielded: the names moved, once it exits), and
+    the per-trial keys its trials failed to delete are deleted. Entered before the trials' executor, so it runs once
+    the trials in flight have ended. SIGKILL can't be caught: `--sweep-leftovers` cleans up after a killed run."""
+    swept: list[str] = []
+    try:
+        yield swept
+    finally:
+        with contextlib.suppress(Exception):  # best effort: never hides the run's own error
+            swept.extend(tmp_sweep(tmp_before, dest, run_tag=run_tag))
+        with contextlib.suppress(Exception):
+            if keyed and (n := A.sweep_trial_keys(run_tag)):  # this run's keys a trial failed to delete, no other's
+                print(f"deleted {n} per-trial OpenRouter keys this run left behind")
+
+
+def sigterm_as_ctrl_c() -> None:
+    """SIGTERM (a CI cancel, `timeout`, `kill`) takes Ctrl-C's path: no new trial starts, the trials in flight end
+    as interrupted, and the run's cleanup runs. Only the main thread can set a signal handler."""
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+
+
 class ForkDied(Exception):
     """The fork died under a checker: an infra failure, not the task's."""
 
@@ -885,7 +927,7 @@ def trial(
         if sessions_dir is not None:
             with contextlib.suppress(OSError):  # best effort, like the end-of-run sweep
                 keep_shared_tmp(tmp, sessions_dir.parent / "tmp")
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_tree(tmp)
     return redact.data(rec, redact.trial_secrets(t))  # what trials.jsonl keeps (the answer, the web log ...)
 
 
@@ -1112,6 +1154,7 @@ def resume_command(argv: list[str], run: str) -> str:
 
 
 def main(argv=None) -> int:
+    sigterm_as_ctrl_c()
     argv = sys.argv[1:] if argv is None else list(argv)
     ap = argparse.ArgumentParser()
     ap.add_argument("--arms", default="oracle,null,cheater")
@@ -1311,7 +1354,12 @@ def main(argv=None) -> int:
     from onchainbench import judge
 
     judge.OFF = NO_JUDGES if a.no_judges else None  # judge() refuses every call: nothing reaches a model
-    with (out / "trials.jsonl").open("w") as f, cf.ThreadPoolExecutor(a.workers) as ex:
+    keyed = any(A.parse_arm(arm)[0] in TRIAL_KEY_KINDS for arm in arms)
+    with (
+        end_of_run(tmp_before, out / "tmp", run_tag, keyed) as tmp_swept,  # exits last: after the trials end
+        (out / "trials.jsonl").open("w") as f,
+        cf.ThreadPoolExecutor(a.workers) as ex,
+    ):
         for r in kept:
             f.write(json.dumps(r, default=str) + "\n")
 
@@ -1396,7 +1444,7 @@ def main(argv=None) -> int:
     summary = summarize(records)
     summary["fork_restarts"] = envs.restarts  # forks that died mid-run and were rebuilt
     summary["spending"] = spending(records, cfg.get("key_usage_start_usd"))
-    summary["tmp_swept"] = tmp_sweep(tmp_before, out / "tmp", run_tag=run_tag)  # into the run's results
+    summary["tmp_swept"] = tmp_swept  # moved into the run's results by end_of_run
     summary["judge_errors"] = judge_error_counts(records, arms)
     if a.no_judges:
         summary["judges"] = NO_JUDGES
@@ -1416,9 +1464,6 @@ def main(argv=None) -> int:
     )
     if (verdict := validation_verdict(records)) is not None:
         print(verdict)
-    keyed = any(A.parse_arm(arm)[0] in TRIAL_KEY_KINDS for arm in arms)
-    if keyed and (n := A.sweep_trial_keys(run_tag)):  # this run's keys a trial failed to delete, no other run's
-        print(f"deleted {n} per-trial OpenRouter keys this run left behind")
     if stop.is_set():
         print(
             f"run stopped: summary.json covers the trials that finished. Resume with:\n  {resume_command(argv, a.run)}"
@@ -1448,7 +1493,7 @@ def sweep_leftovers(roots: list[Path] | None = None) -> int:
             except FileNotFoundError:
                 continue
             if stat.S_ISDIR(st.st_mode) and (_UID is None or st.st_uid == _UID):
-                shutil.rmtree(p, ignore_errors=True)
+                remove_tree(p)
                 dirs.append(p.name)
     print(f"deleted {n} leftover per-trial OpenRouter keys and {len(dirs)} leftover trial dirs")
     return 0
