@@ -11,12 +11,12 @@ fails unexpectedly becomes a FAIL line of its own.
 from __future__ import annotations
 
 import base64
-import concurrent.futures as cf
 import http.client
 import json
 import os
 import platform
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -137,13 +137,28 @@ def _request(url: str) -> tuple[str, dict]:
     return urllib.parse.urlunsplit(u._replace(netloc=hostport)), headers
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirects are refused, as the run's relay refuses them: following one would hand the Authorization header
+    (an upstream's password) to whatever host the redirect names. The error names the status and that host only."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError(f"HTTP {code} redirect to {host(newurl)}, not followed: use the URL it redirects to")
+
+
+_OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def _open(req: urllib.request.Request, timeout: float):
+    return _OPENER.open(req, timeout=timeout)
+
+
 def balance_at(url: str, address: str, block: int, timeout: float = RPC_SECONDS) -> None:
     """One eth_getBalance at the block: raises unless the upstream serves state there (an archive node does; most
     public full nodes refuse a block that old). `timeout` bounds each socket operation, not the whole call."""
     call = {"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [address, hex(block)]}
     clean, headers = _request(url)
     req = urllib.request.Request(clean, json.dumps(call).encode(), headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open(req, timeout) as r:
         out = json.loads(r.read())
     if not isinstance(out, dict):
         raise RuntimeError(f"not a JSON-RPC answer: a JSON {type(out).__name__}")
@@ -183,18 +198,30 @@ def fork_checks(chains: list | None = None, deadline: float = FORK_SECONDS) -> l
     from onchainbench.forks import FORK_CHAINS
 
     chains = list(FORK_CHAINS.values()) if chains is None else chains
-    ex = cf.ThreadPoolExecutor(max_workers=max(1, len(chains)))
-    futures = [ex.submit(fork_check, c) for c in chains]
-    end = time.monotonic() + deadline
-    out = []
-    for chain, f in zip(chains, futures, strict=True):
+    box: dict[int, Check] = {}
+
+    def work(i: int, chain) -> None:
         try:
-            out.append(f.result(timeout=max(0.0, end - time.monotonic())))
-        except cf.TimeoutError:
-            what = f"{chain.name} fork upstream {host(chain.fork_url)}: no answer within {deadline:g} s"
-            out.append(Check(FAIL, what, fork_fix(chain)))
-    ex.shutdown(wait=False, cancel_futures=True)
-    return out
+            box[i] = fork_check(chain)
+        except Exception as e:  # noqa: BLE001 - reported as the chain's FAIL line
+            why = _redacted(f"{type(e).__name__}: {e}", chain.fork_url)[:ERROR_CHARS]
+            box[i] = Check(FAIL, f"{chain.name} fork upstream {host(chain.fork_url)}: {why}", fork_fix(chain))
+
+    # daemon threads, not an executor joined at exit: an upstream still trickling bytes can't hold the process
+    threads = [
+        threading.Thread(target=work, args=(i, c), daemon=True, name=f"onchainbench-doctor-{c.name}")
+        for i, c in enumerate(chains)
+    ]
+    for th in threads:
+        th.start()
+    end = time.monotonic() + deadline
+    for th in threads:
+        th.join(max(0.0, end - time.monotonic()))
+    late = "fork upstream {}: no answer within {:g} s"
+    return [
+        box.get(i) or Check(FAIL, f"{c.name} " + late.format(host(c.fork_url), deadline), fork_fix(c))
+        for i, c in enumerate(chains)
+    ]
 
 
 def judge_check(arms: list[str], no_judges: bool = False) -> Check:

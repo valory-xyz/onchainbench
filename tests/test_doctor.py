@@ -3,6 +3,7 @@ Every check's network call, subprocess and RPC is faked here."""
 
 import base64
 import http.client
+import http.server
 import io
 import json
 import sys
@@ -127,15 +128,15 @@ def test_host_and_redaction_never_show_a_urls_path_or_query():
 
 def test_balance_at_sends_one_get_balance_at_the_block(monkeypatch):
     seen = []
-    monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen({"result": "0x0"}, seen=seen))
+    monkeypatch.setattr(D, "_open", fake_urlopen({"result": "0x0"}, seen=seen))
     D.balance_at("https://rpc.example", "0xabc", 255)
     req, timeout = seen[0]
     assert json.loads(req.data)["method"] == "eth_getBalance" and json.loads(req.data)["params"] == ["0xabc", "0xff"]
     assert timeout == D.RPC_SECONDS and req.get_header("User-agent") == "onchainbench-doctor"
-    monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen({"error": {"message": "missing trie node"}}))
+    monkeypatch.setattr(D, "_open", fake_urlopen({"error": {"message": "missing trie node"}}))
     with pytest.raises(RuntimeError, match="missing trie node"):
         D.balance_at("https://rpc.example", "0xabc", 1)
-    monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen({"id": 1}))
+    monkeypatch.setattr(D, "_open", fake_urlopen({"id": 1}))
     with pytest.raises(RuntimeError, match="'id': 1"):
         D.balance_at("https://rpc.example", "0xabc", 1)
 
@@ -150,7 +151,7 @@ def test_balance_at_sends_one_get_balance_at_the_block(monkeypatch):
 )
 def test_an_answer_of_another_shape_fails_the_chain(monkeypatch, answer, why):
     monkeypatch.delenv("FORK_RPC_GNOSIS", raising=False)
-    monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen(answer))
+    monkeypatch.setattr(D, "_open", fake_urlopen(answer))
     got = D.fork_check(FORK_CHAINS["gnosis"])
     assert got.status == D.FAIL and got.what.endswith(why)
 
@@ -160,7 +161,7 @@ def test_a_truncated_answer_fails_the_chain(monkeypatch):
         raise http.client.IncompleteRead(b'{"jsonrpc"', 184)
 
     monkeypatch.delenv("FORK_RPC_GNOSIS", raising=False)
-    monkeypatch.setattr(D.urllib.request, "urlopen", truncated)
+    monkeypatch.setattr(D, "_open", truncated)
     got = D.fork_check(FORK_CHAINS["gnosis"])
     assert got.status == D.FAIL and "IncompleteRead" in got.what
 
@@ -168,7 +169,7 @@ def test_a_truncated_answer_fails_the_chain(monkeypatch):
 def test_userinfo_goes_in_a_header_like_the_run_and_never_in_the_line(monkeypatch):
     seen = []
     monkeypatch.setenv("FORK_RPC_BASE", "https://alice:PASSWORD9876@archive.example.org:8545/rpc")
-    monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen({"result": "0x1"}, seen=seen))
+    monkeypatch.setattr(D, "_open", fake_urlopen({"result": "0x1"}, seen=seen))
     got = D.fork_check(FORK_CHAINS["base"])
     req = seen[0][0]
     assert got.status == D.OK and "PASSWORD9876" not in got.line() and "alice" not in got.line()
@@ -183,7 +184,7 @@ def fail_with(monkeypatch, url, error):
     def urlopen(req, timeout):
         raise error
 
-    monkeypatch.setattr(D.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(D, "_open", urlopen)
     got = D.fork_check(FORK_CHAINS["base"])
     assert got.status == D.FAIL
     return got.line()
@@ -217,10 +218,11 @@ def test_a_key_cut_at_the_length_limit_is_redacted_first(monkeypatch):
     assert "CUTKEY" not in line
 
 
-def test_the_fork_check_has_a_wall_clock_deadline(monkeypatch):
-    release = threading.Event()
+def test_the_fork_check_has_a_wall_clock_deadline_on_daemon_threads(monkeypatch):
+    release, daemon = threading.Event(), []
 
     def slow(chain):
+        daemon.append(threading.current_thread().daemon)  # never joined at exit: a trickling upstream can't hold it
         release.wait(5)
         return D.Check(D.OK, chain.name)
 
@@ -230,6 +232,59 @@ def test_the_fork_check_has_a_wall_clock_deadline(monkeypatch):
     finally:
         release.set()
     assert got.status == D.FAIL and got.what == "gnosis fork upstream rpc.gnosischain.com: no answer within 0.05 s"
+    assert daemon == [True]
+
+
+def test_a_chain_whose_check_crashes_fails_alone_and_redacted(monkeypatch):
+    monkeypatch.setenv("FORK_RPC_BASE", "https://h.example/CRASHKEY12345")
+
+    def crash(chain):
+        if chain.name == "base":
+            raise KeyError(f"no key for {chain.fork_url}")
+        return D.Check(D.OK, chain.name)
+
+    monkeypatch.setattr(D, "fork_check", crash)
+    gnosis, base = D.fork_checks([FORK_CHAINS["gnosis"], FORK_CHAINS["base"]])
+    assert gnosis == D.Check(D.OK, "gnosis") and base.status == D.FAIL
+    assert base.what.startswith("base fork upstream h.example: KeyError") and "CRASHKEY" not in base.line()
+
+
+class Recorder(http.server.BaseHTTPRequestHandler):
+    """A local upstream that answers 302 to `to`; every request it gets is kept in `seen`."""
+
+    to, seen = "", []
+
+    def do_POST(self):  # the http.server API
+        self.seen.append(dict(self.headers))
+        self.send_response(302)
+        self.send_header("Location", self.to)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+def serve(**attrs):
+    handler = type("Handler", (Recorder,), {"seen": [], **attrs})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, handler
+
+
+def test_a_redirect_is_refused_and_the_other_host_never_gets_the_password(monkeypatch):
+    other, got_there = serve()
+    first, got_first = serve(to=f"http://localhost:{other.server_port}/steal")
+    try:
+        monkeypatch.setenv("FORK_RPC_BASE", f"http://alice:PASSWORD9876@127.0.0.1:{first.server_port}/rpc")
+        got = D.fork_check(FORK_CHAINS["base"])
+    finally:
+        first.shutdown()
+        other.shutdown()
+    assert got.status == D.FAIL and "HTTP 302 redirect to localhost, not followed" in got.what
+    assert "steal" not in got.line() and "PASSWORD9876" not in got.line()
+    assert len(got_first.seen) == 1 and got_first.seen[0]["Authorization"].startswith("Basic ")
+    assert got_there.seen == []  # the redirect's host never received the request or its header
 
 
 def test_a_fork_upstream_that_serves_the_block_passes(monkeypatch):
