@@ -1705,6 +1705,7 @@ def test_every_scripted_arm_runs_uncapped(monkeypatch):
 
 # ---- per-trial capped keys: the per-trial cost cap holds during a CLI turn -----------------------------------------------------
 def test_trial_key_caps_cli_turns_provider_side(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "boot_out_home_jobs", lambda home: [])  # macOS: its launchctl calls would hit the fakes
     calls = []
 
     def fake_api(method, url, token, body=None):

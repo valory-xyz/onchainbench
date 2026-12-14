@@ -1367,7 +1367,7 @@ def _launchctl(*args: str) -> str:
         return subprocess.run(
             ["launchctl", *args], capture_output=True, text=True, timeout=LAUNCHCTL_SECONDS, check=False
         ).stdout
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):  # missing or hung: the cleanup never fails a trial's close
         return ""
 
 
