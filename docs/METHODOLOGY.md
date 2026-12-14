@@ -371,7 +371,8 @@ adapters"; the stacks in the table that meet the rule are candidates.
   A trial on its own OpenRouter key (a provisioning key is set) records what that key was billed, read just before
   the key is deleted, so a turn killed before its harness reported usage still costs what it spent; the harness's
   figure is kept beside it (`cost_usd_reported`). Without a key of its own, or when the key can't be read, the
-  harness's figure is the cost and the trial is marked `cost_estimated`.
+  harness's figure is the cost and the trial is marked `cost_estimated`; so is a trial whose usage was still rising
+  at the last reading, whose cost is the larger of that reading (`cost_billed_partial`) and the harness's figure.
   Where a run gives each arm its own shards, the OpenRouter key's spend over them, less the bench's own judge and
   simulated-user calls, is the arm's billed cost, shared out over its trials by tokens (`billed-apportioned`); the
   estimate is kept beside it.

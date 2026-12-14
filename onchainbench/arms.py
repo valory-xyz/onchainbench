@@ -864,15 +864,20 @@ class TrialKey:
     def settle(self, stats: Stats) -> None:
         """The trial's cost: what its own key was billed, read before the key is deleted. The harness's figure stays
         in `cost_usd_reported`. Without a key of its own, or when the key can't be read (or reads 0 although the
-        trial made model calls: OpenRouter hasn't counted them yet), the harness's figure stays, `cost_estimated`."""
+        trial made model calls: OpenRouter hasn't counted them yet), the harness's figure stays, `cost_estimated`. A
+        reading still rising at the last poll is kept in `cost_billed_partial`; the cost is the larger of it and the
+        harness's figure, `cost_estimated`."""
         stats.extra["cost_usd_reported"] = stats.cost_usd
         usage, settled = self.billed() if self.hash else (None, False)
         if usage is None or (usage == 0 and (stats.model_calls or stats.cost_usd)):
             stats.extra["cost_estimated"] = True
             return
+        if not settled:  # still rising at the last reading: a lower bound, so the larger of it and the harness's
+            stats.extra["cost_billed_partial"], stats.extra["cost_estimated"] = usage, True
+            if usage > stats.cost_usd:
+                stats.cost_usd, stats.extra["cost_source"] = usage, "billed"
+            return
         stats.cost_usd, stats.extra["cost_source"], stats.extra["cost_estimated"] = usage, "billed", False
-        if not settled:  # still rising at the last reading: what was counted by then
-            stats.extra["cost_billed_unsettled"] = True
 
     def close(self, stats: Stats | None = None) -> None:
         """Delete the key; with the session's stats, record the trial's billed cost first (`settle`)."""

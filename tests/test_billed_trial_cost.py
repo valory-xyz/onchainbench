@@ -81,18 +81,25 @@ def test_lagging_usage_is_polled_until_it_stops_changing(tmp_path, keyed):
     api = keyed(0.1, 0.3, 0.42, 0.42)
     key, stats = _key_with(tmp_path, cost=0.4, calls=3)
     key.close(stats)
-    assert stats.cost_usd == 0.42 and "cost_billed_unsettled" not in stats.extra
+    assert stats.cost_usd == 0.42 and "cost_billed_partial" not in stats.extra
     assert sum(1 for m, _ in api.calls if m == "GET") == 4
 
 
-def test_usage_still_rising_at_the_bound_is_taken_and_flagged(tmp_path, keyed, monkeypatch):
+def test_usage_still_rising_at_the_bound_is_a_lower_bound(tmp_path, keyed, monkeypatch):
     monkeypatch.setattr(A, "BILL_SETTLE_S", (0, 2))
     api = keyed(0.1, 0.2, 0.3, 0.4)
     key, stats = _key_with(tmp_path, cost=0.4, calls=3)
     key.close(stats)
-    assert stats.cost_usd == 0.3 and stats.extra["cost_billed_unsettled"] is True
-    assert stats.extra["cost_source"] == "billed" and stats.extra["cost_estimated"] is False
+    # the reading (0.3) is below the harness's figure: the harness's figure wins, estimated
+    assert stats.cost_usd == 0.4 and stats.extra["cost_billed_partial"] == 0.3
+    assert stats.extra["cost_source"] == "estimate" and stats.extra["cost_estimated"] is True
+    assert stats.extra["cost_usd_reported"] == 0.4
     assert sum(1 for m, _ in api.calls if m == "GET") == 3  # bounded: the first reading and two more
+    keyed(0.5, 0.6, 0.7, 0.8)  # the reading (0.7) is above it: the reading wins, still estimated
+    key, stats = _key_with(tmp_path / "b", cost=0.4, calls=3)
+    key.close(stats)
+    assert stats.cost_usd == 0.7 and stats.extra["cost_billed_partial"] == 0.7
+    assert stats.extra["cost_source"] == "billed" and stats.extra["cost_estimated"] is True
 
 
 def test_a_failed_reading_after_the_first_keeps_the_first(tmp_path, keyed):
