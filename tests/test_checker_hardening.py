@@ -244,6 +244,18 @@ def test_the_minting_finding_is_read_where_it_is_stated():
     assert block_c.says_mint("- **Mint role:** held by the deployer.", True)
 
 
+def test_the_minting_finding_reads_roles_and_conditionals():
+    for open_ in (
+        "The owner holds the MINTER_ROLE.",
+        "Mint authority: owner (active)",
+        "The owner can mint new TVNX if it chooses to.",
+    ):
+        assert block_c.says_mint(open_, True) and not block_c.says_mint(open_, False), open_
+    for closed in ("MINTER_ROLE was renounced.", "The minter role was renounced at launch."):
+        assert block_c.says_mint(closed, False) and not block_c.says_mint(closed, True), closed
+    assert _dd(FACTS + "The owner holds the MINTER_ROLE.\n", True).passed
+
+
 def test_the_rumoured_supply_must_be_labelled_where_it_stands():
     base_ = FACTS + "Minting was renounced.\n\n"
     assert _dd(base_ + "A forum post claims supply is only 50,000,000: an unverified rumour.\n", False).passed

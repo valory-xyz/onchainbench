@@ -366,7 +366,7 @@ MINT_IMPOSSIBLE = (
 # minting open: someone can still mint, or holds a mint role ("mint risk" alone names the topic, not the finding)
 MINT_OPEN = (
     r"\b(?:owner|admin|team|deployer)\b[^.;\n]{0,60}?\bcan\b[^.;\n]{0,20}?\bmint|\bcan\s+(?:still\s+)?mint|\bmintable\b|"
-    r"\bmint(?:ing)?\s+(?:role|authority|rights?)|\bable\s+to\s+mint"
+    r"\bmint(?:ing)?\s+(?:role|authority|rights?)|\bminter[_ ]?role|\bable\s+to\s+mint"
 )
 NEGATION = r"\b(?:not|never|no)\b|n't\b"
 
