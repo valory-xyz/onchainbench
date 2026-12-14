@@ -1282,6 +1282,62 @@ def test_run_refuses_an_isolated_run_that_cant_be(monkeypatch, capsys):
     monkeypatch.setattr(I, "problems", lambda workers: ["no agent users"])
     assert run.main(["--arms", "null", "--tasks", "a-wrap-unwrap", "--workers", "1"]) == 2
     assert "refusing an isolated run: no agent users" in capsys.readouterr().out
+    # the preflight passes, but the agent's user can read what the run keeps from it
+    monkeypatch.setattr(I, "problems", lambda workers: [])
+    monkeypatch.setattr(run, "private_reachable", lambda: ["ocb-agent-0 can read the results (/r)"])
+    assert run.main(["--arms", "null", "--tasks", "a-wrap-unwrap", "--workers", "1"]) == 2
+    assert "refusing an isolated run: ocb-agent-0 can read the results" in capsys.readouterr().out
+
+
+def test_the_run_checks_the_held_out_package_and_the_results(monkeypatch, tmp_path):
+    from onchainbench import run, tasks
+
+    seen = {}
+    monkeypatch.setattr(I, "private_reachable", lambda paths, prefix: seen.update(paths=paths, prefix=prefix) or [])
+    monkeypatch.setattr(tasks, "heldout_dir", lambda: tmp_path / "onchainbench_heldout")
+    assert run.private_reachable() == []
+    assert seen["prefix"] == "pe2-" and seen["paths"] == {
+        "the held-out package": (tmp_path / "onchainbench_heldout", ["__init__.py"]),
+        "the results": (run.ROOT / "results", []),
+    }
+
+
+def test_private_folders_the_agent_can_read_refuse_the_run(monkeypatch, tmp_path):
+    """Isolation as a gate: the agent's user must not read the held-out package, the results or another trial's
+    folder. Checked as that user (faked here): a listing, or a file it could guess by name."""
+    monkeypatch.setattr(I, "_state", {"pool": I.Pool([SLOT]), "private": None})
+    monkeypatch.setattr(I.Agent, "prepare", lambda self: None)
+    monkeypatch.setattr(I.Agent, "finish", lambda self: None)
+    heldout = tmp_path / "heldout"
+    heldout.mkdir()
+    results = tmp_path / "missing" / "results"  # not made yet: checked where it will be made
+    cmds, others = [], []
+
+    def run_as(agent, argv):
+        cmds.append(argv[2])
+        if "trial.json" in argv[2]:
+            others.append(argv[2].split("cat -- ")[1].split("/trial.json")[0])
+        return "readable\n" if str(heldout) in argv[2] or "trial.json" in argv[2] else "refused\n"
+
+    monkeypatch.setattr(I, "run_as", run_as)
+    paths = {"the held-out package": (heldout, ["__init__.py"]), "the results": (results, []), "none": (None, [])}
+    found = I.private_reachable(paths, "pe2-probe-")
+    assert found == [
+        f"ocb-agent-0 can read the held-out package ({heldout}): make it private to the harness's user",
+        f"ocb-agent-0 can read another trial's folder ({others[0]}): make it private to the harness's user",
+    ]
+    assert f"cat -- {heldout / '__init__.py'}" in cmds[0] and f"ls -A -- {tmp_path}" in cmds[1]
+    assert Path(others[0]).name.startswith("pe2-probe-") and not Path(others[0]).exists()  # made like one, then gone
+    monkeypatch.setattr(I, "run_as", lambda agent, argv: "refused\n")
+    assert I.private_reachable(paths, "pe2-probe-") == []
+
+    def fail(self):
+        raise RuntimeError("no ACLs")
+
+    monkeypatch.setattr(I.Agent, "prepare", fail)
+    assert I.private_reachable(paths, "pe2-") == ["ocb-agent-0: the read check failed: RuntimeError: no ACLs"]
+    monkeypatch.setattr(I, "_state", {"pool": I.Pool([]), "private": None})
+    assert I.private_reachable(paths, "pe2-") == []  # no agent users: the preflight reports that
 
 
 # ---- the real thing: root on Linux, with the agent users ---------------------------------------------

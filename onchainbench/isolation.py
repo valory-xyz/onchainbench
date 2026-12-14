@@ -877,6 +877,51 @@ def problems(workers: int = 1) -> list[str]:
     return out
 
 
+# reading a folder: listing it, or opening a file in it by a name the agent could guess (a traversable folder that
+# can't be listed still serves those)
+READ_PROBE = "{{ ls -A -- {d} || {cats}; }} >/dev/null 2>&1 && echo readable || echo refused"
+OTHER_TRIAL = "another trial's folder"
+
+
+def private_reachable(paths: dict, trial_prefix: str) -> list[str]:
+    """What the run keeps from agents that the agent's user can read, each a problem: `paths` names folders (the
+    held-out package, the results), each with the file names an agent could guess in it, as {what: (folder, names)};
+    a folder that doesn't exist yet is checked where it will be made (its nearest existing parent). Another trial's
+    folder is made here the way the runner makes one (tempfile.mkdtemp with the trial prefix) and checked too.
+    Checked as the first agent user, through the launcher the arms' processes use."""
+    import shlex
+
+    slots = pool().slots
+    if not slots:
+        return []
+    out = []
+    with (
+        tempfile.TemporaryDirectory(prefix=trial_prefix) as other,
+        tempfile.TemporaryDirectory(prefix="ocb-probe-") as d,
+    ):
+        (Path(other) / "trial.json").write_text("{}")
+        agent = Agent(slots[0], Path(d))
+        try:
+            agent.prepare()
+            for what, (given, guessable) in {**paths, OTHER_TRIAL: (Path(other), ["trial.json"])}.items():
+                if given is None:
+                    continue
+                folder, names = Path(given), guessable
+                while not folder.exists() and folder != folder.parent:
+                    folder, names = folder.parent, []
+                q = shlex.quote(str(folder))
+                cats = " || ".join(f"cat -- {shlex.quote(str(folder / n))}" for n in names) or "false"
+                got = run_as(agent, ["bash", "-c", READ_PROBE.format(d=q, cats=cats)])
+                if got.strip() != "refused":
+                    out.append(f"{slots[0].name} can read {what} ({folder}): make it private to the harness's user")
+        except Exception as e:  # noqa: BLE001 - reported as a problem
+            out.append(f"{slots[0].name}: the read check failed: {type(e).__name__}: {e}")
+        finally:
+            with contextlib.suppress(Exception):
+                agent.finish()
+    return out
+
+
 def _baseline(slot: Slot) -> list[str]:
     try:
         run_helper({"op": "firewall", "uid": slot.uid, "chain": slot.chain, "ports": []})
