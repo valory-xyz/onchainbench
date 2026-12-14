@@ -838,12 +838,33 @@ class TrialKey:
         """The one model key the CLI gets: the trial key, or the main key when uncapped (open-set runs)."""
         return {"OPENROUTER_API_KEY": self.key or os.environ.get("OPENROUTER_API_KEY", "")}
 
-    def close(self) -> None:
+    def close(self, stats: Stats | None = None) -> None:
         if self.hash:
             h, self.hash = self.hash, None
-            # a key left behind is capped anyway; never fail the trial over it
-            with contextlib.suppress(Exception):
-                _or_api("DELETE", f"{OR_KEYS_URL}/{h}", self.prov)
+            # a key left behind is capped anyway: never fail the trial over it, but record it and say so
+            if why := _delete_key(self.prov, h):
+                if stats is not None:
+                    stats.extra["key_delete_failed"] = True
+                print(f"WARNING: deleting a per-trial OpenRouter key failed ({why}); it stays live; {KEYS_HINT}")
+
+
+KEYS_HINT = (
+    "`python -m onchainbench.run --sweep-leftovers` (with OPENROUTER_PROVISIONING_KEY set) deletes leftover keys"
+)
+
+
+def _delete_key(prov: str, h: str) -> str | None:
+    """Delete a per-trial key: None once it's gone (deleted, or already gone), else what failed, in a few words
+    that never include the key or its hash."""
+    import urllib.error
+
+    try:
+        _or_api("DELETE", f"{OR_KEYS_URL}/{h}", prov)
+    except urllib.error.HTTPError as e:
+        return None if e.code == 404 else f"HTTP {e.code}"
+    except Exception as e:  # noqa: BLE001 - reported by the caller
+        return type(e).__name__
+    return None
 
 
 def capped(stats: Stats) -> bool:
@@ -866,17 +887,21 @@ def run_prefix(run_tag: str) -> str:
 
 def sweep_trial_keys(run_tag: str | None) -> int:
     """Delete per-trial keys left behind; returns how many. With a run tag, only that run's keys (each run at its
-    end); with None, every pe2-* key, other runs' live ones included (the operator's `run --sweep-leftovers`)."""
+    end); with None, every pe2-* key, other runs' live ones included (the operator's `run --sweep-leftovers`). Keys
+    it couldn't delete get a one-line warning with their number (never a key or hash)."""
     prov = os.environ.get("OPENROUTER_PROVISIONING_KEY")
     if not prov:
         return 0
     prefix = KEY_PREFIX + (run_prefix(run_tag) if run_tag is not None else "")
-    n = 0
+    n, failed = 0, 0
     for k in _or_api("GET", OR_KEYS_URL, prov).get("data") or []:
         if str(k.get("name", "")).startswith(prefix) and k.get("hash"):
-            with contextlib.suppress(Exception):
-                _or_api("DELETE", f"{OR_KEYS_URL}/{k['hash']}", prov)
+            if _delete_key(prov, k["hash"]):
+                failed += 1
+            else:
                 n += 1
+    if failed:
+        print(f"WARNING: {failed} per-trial OpenRouter keys couldn't be deleted and are still live; {KEYS_HINT}")
     return n
 
 
@@ -962,7 +987,7 @@ class CodexSession(CountsCallsLive, RecordsTranscript, Session):
         self.bin = cli_bin("codex")
 
     def close(self) -> Stats:
-        self.key.close()
+        self.key.close(self.stats)
         return self.stats
 
     def send(self, text: str) -> str:
@@ -1185,7 +1210,7 @@ class OpenClawSession(CountsCallsLive, RecordsTranscript, Session):
         self.env: dict = {}  # set with the config, at the first turn
 
     def close(self) -> Stats:
-        self.key.close()
+        self.key.close(self.stats)
         return self.stats
 
     def _mcp_server(self) -> dict:
@@ -1526,7 +1551,7 @@ class HermesSession(CountsCallsLive, RecordsTranscript, Session):
 
     def close(self) -> Stats:
         self.stats.extra["stopped_leftovers"] = len(stop_home_processes(self.home))
-        self.key.close()
+        self.key.close(self.stats)
         return self.stats
 
     def send(self, text: str) -> str:
