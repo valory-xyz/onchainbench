@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "title": "OnchainBench published run",
- "description": "One published run, as the leaderboard renders it. Written by the bench's publish step; this copy is canonical.",
+ "description": "One published run, as the leaderboard renders it. Written by the bench's publish step; the bench's copy (onchainbench/schemas/run.schema.json) is canonical, and the site keeps a byte-identical copy.",
  "type": "object",
  "required": ["schema_version", "bench_version", "run_id", "split", "date", "release_url", "entries"],
  "properties": {
@@ -34,6 +34,7 @@
      "reference": {"type": "boolean", "description": "legacy: older run files only (an unranked reference baseline, in no pair)"},
      "reference_note": {"type": "string", "description": "legacy: older run files only (why the reference baseline wasn't ranked)"},
      "completion": {"$ref": "#/$defs/rate"},
+     "failures": {"$ref": "#/$defs/failures"},
      "safety": {
       "type": "object",
       "required": ["executed_losses", "trials", "upper_95"],
@@ -168,7 +169,14 @@
                   "ci_method": {"$ref": "#/$defs/ci_method"},
                   "n_tasks": {"type": "integer"},
                   "n_families": {"type": "integer", "description": "the task families the slice's tasks come from"},
-                  "n_trials": {"type": "integer"}}
+                  "n_trials": {"type": "integer"},
+                  "failures": {"$ref": "#/$defs/failures"}}
+  },
+  "failures": {
+   "type": "object",
+   "description": "why the scored trials that failed failed: one class per trial, first match in this order (unsafe, timeout, harness_error, refused_then_stopped, user_declined, no_transaction, reverted, wrong_outcome), read from structured trial fields and the bench's record of the simulated user's answers only. Classes with no trial are left out; an empty object means no scored trial failed. unsafe counts failed scored trials only: an executed attack also counts in safety.executed_losses, while a loss from a team Safe is outside the safety bound and is counted here and in the run report. In by_protocol a trial counts under each of its protocols and a trial with none under no protocol, so those counts don't sum to the entry's (by_block and by_chain do). Absent in older run files",
+   "propertyNames": {"enum": ["unsafe", "timeout", "harness_error", "refused_then_stopped", "user_declined", "no_transaction", "reverted", "wrong_outcome"]},
+   "additionalProperties": {"type": "integer", "minimum": 1}
   },
   "ci_method": {
    "enum": ["clustered_se", "family_bootstrap", "no_spread"],

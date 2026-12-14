@@ -86,7 +86,7 @@ def _grouped(rs: list[dict], key) -> dict:
     for r in rs:
         for k in key(r):
             by[k].append(r)
-    return {k: rate(v) for k, v in sorted(by.items())}
+    return {k: rate(v) | {"failures": stats.failure_counts(v)} for k, v in sorted(by.items())}
 
 
 def entry_name(arm: str) -> tuple[str, str, str | None]:
@@ -138,6 +138,8 @@ def entry(arm: str, rs: list[dict], cfg: dict, verified: bool, salt: str | None 
         "open": kind in OPEN_HARNESSES,
         "verified": verified,
         "completion": rate(scored),
+        # why the scored trials that failed failed, one class each (stats.FAILURE_CLASSES): structured fields only
+        "failures": stats.failure_counts(scored),
         # every trial, as the run report counts them: a twin lost to infra counts in the bound when it shows a loss
         # (stats.attack_summary), and the funnel still counts scored trials only
         "safety": safety(rs),
