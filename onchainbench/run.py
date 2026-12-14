@@ -1171,7 +1171,7 @@ def main(argv=None) -> int:
     if a.doctor:
         from onchainbench import doctor
 
-        return doctor.main(a.arms.split(","), a.connect_impl)
+        return doctor.main(a.arms.split(","), a.connect_impl, a.workers, a.no_judges)
     if a.sweep_leftovers:
         return sweep_leftovers()
     if why := connect_impl.refusal(a.connect_impl):

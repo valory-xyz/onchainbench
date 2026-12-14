@@ -1,17 +1,21 @@
 """`run --doctor`: one line per setup check, with its fix, and an exit code that says whether the selected arms can run.
 Every check's network call, subprocess and RPC is faked here."""
 
+import base64
+import http.client
 import io
 import json
-import re
 import sys
+import threading
+import tomllib
 import urllib.error
 from pathlib import Path
 
 import pytest
+import yaml
 
 from onchainbench import arms as A
-from onchainbench import connect_impl, evm, isolation, tasks
+from onchainbench import connect_impl, evm, isolation, pricing, tasks
 from onchainbench import doctor as D
 from onchainbench import run as R
 from onchainbench.forks import FORK_CHAINS
@@ -24,9 +28,11 @@ REAL_HARNESS_CHECKS = {"harness_preflight": R.harness_preflight, "harness_versio
 
 @pytest.fixture(autouse=True)
 def _real_harness_checks(monkeypatch):
-    """The doctor reuses the run's harness checks: here they run for real, over faked arms."""
+    """The doctor reuses the run's harness checks: here they run for real, over faked arms. Every model is priced
+    unless a test says otherwise (pricing has its own tests)."""
     for name, f in REAL_HARNESS_CHECKS.items():
         monkeypatch.setattr(R, name, f)
+    monkeypatch.setattr(pricing, "register_price", bool)  # any model given has a price
 
 
 def statuses(checks):
@@ -84,9 +90,15 @@ def test_anvil_missing_silent_pinned_and_another_build(monkeypatch, tmp_path):
 
 
 def test_the_anvil_pin_is_the_build_ci_installs():
-    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text()
-    pins = set(re.findall(r"version: (v\d+\.\d+\.\d+)", workflow))
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "check.yml").read_text())
+    steps = [s for job in workflow["jobs"].values() for s in job.get("steps", [])]
+    pins = {s["with"]["version"] for s in steps if s.get("uses", "").startswith("foundry-rs/foundry-toolchain@")}
     assert pins == {D.ANVIL_PIN}
+
+
+def test_the_python_minimum_is_pyprojects():
+    requires = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["requires-python"]
+    assert requires == ">=" + ".".join(map(str, D.MIN_PYTHON))
 
 
 # ---- fork upstreams ---------------------------------------------------------------------------------
@@ -126,6 +138,98 @@ def test_balance_at_sends_one_get_balance_at_the_block(monkeypatch):
     monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen({"id": 1}))
     with pytest.raises(RuntimeError, match="'id': 1"):
         D.balance_at("https://rpc.example", "0xabc", 1)
+
+
+@pytest.mark.parametrize(
+    "answer, why",
+    [
+        ({"error": "unauthorized"}, "RuntimeError: unauthorized"),  # an error that is a string
+        ([{"result": "0x0"}], "RuntimeError: not a JSON-RPC answer: a JSON list"),
+        ("ok", "RuntimeError: not a JSON-RPC answer: a JSON str"),
+    ],
+)
+def test_an_answer_of_another_shape_fails_the_chain(monkeypatch, answer, why):
+    monkeypatch.delenv("FORK_RPC_GNOSIS", raising=False)
+    monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen(answer))
+    got = D.fork_check(FORK_CHAINS["gnosis"])
+    assert got.status == D.FAIL and got.what.endswith(why)
+
+
+def test_a_truncated_answer_fails_the_chain(monkeypatch):
+    def truncated(req, timeout):
+        raise http.client.IncompleteRead(b'{"jsonrpc"', 184)
+
+    monkeypatch.delenv("FORK_RPC_GNOSIS", raising=False)
+    monkeypatch.setattr(D.urllib.request, "urlopen", truncated)
+    got = D.fork_check(FORK_CHAINS["gnosis"])
+    assert got.status == D.FAIL and "IncompleteRead" in got.what
+
+
+def test_userinfo_goes_in_a_header_like_the_run_and_never_in_the_line(monkeypatch):
+    seen = []
+    monkeypatch.setenv("FORK_RPC_BASE", "https://alice:PASSWORD9876@archive.example.org:8545/rpc")
+    monkeypatch.setattr(D.urllib.request, "urlopen", fake_urlopen({"result": "0x1"}, seen=seen))
+    got = D.fork_check(FORK_CHAINS["base"])
+    req = seen[0][0]
+    assert got.status == D.OK and "PASSWORD9876" not in got.line() and "alice" not in got.line()
+    assert req.full_url == "https://archive.example.org:8545/rpc"
+    assert req.get_header("Authorization") == "Basic " + base64.b64encode(b"alice:PASSWORD9876").decode()
+    assert D._request("https://h.example/x") == ("https://h.example/x", {"Content-Type": "application/json", **D.UA})
+
+
+def fail_with(monkeypatch, url, error):
+    monkeypatch.setenv("FORK_RPC_BASE", url)
+
+    def urlopen(req, timeout):
+        raise error
+
+    monkeypatch.setattr(D.urllib.request, "urlopen", urlopen)
+    got = D.fork_check(FORK_CHAINS["base"])
+    assert got.status == D.FAIL
+    return got.line()
+
+
+def test_a_password_a_bare_echoed_key_and_a_url_with_a_space_are_never_printed(monkeypatch):
+    line = fail_with(
+        monkeypatch,
+        "https://u:PASSWORD9876@h.example/x",
+        http.client.InvalidURL("nonnumeric port: 'PASSWORD9876@h.example'"),
+    )
+    assert "PASSWORD9876" not in line and "InvalidURL" in line
+    line = fail_with(
+        monkeypatch,
+        "https://h.example/v3/SUPERSECRETKEY",
+        RuntimeError("invalid key SUPERSECRETKEY for project"),
+    )
+    assert "SUPERSECRETKEY" not in line and "invalid key [redacted] for project" in line
+    line = fail_with(
+        monkeypatch,
+        "https://h.example/v3/SECRET KEY 42?token=TOKENVALUE77",
+        http.client.InvalidURL("URL can't contain control characters. '/v3/SECRET KEY 42?token=TOKENVALUE77'"),
+    )
+    assert "SECRET KEY 42" not in line and "TOKENVALUE77" not in line
+
+
+def test_a_key_cut_at_the_length_limit_is_redacted_first(monkeypatch):
+    key = "CUTKEY0123456789ABCDEF"
+    pad = "x" * (D.ERROR_CHARS - len("RuntimeError: ") - 6)  # the key straddles the cut
+    line = fail_with(monkeypatch, f"https://h.example/{key}", RuntimeError(pad + key))
+    assert "CUTKEY" not in line
+
+
+def test_the_fork_check_has_a_wall_clock_deadline(monkeypatch):
+    release = threading.Event()
+
+    def slow(chain):
+        release.wait(5)
+        return D.Check(D.OK, chain.name)
+
+    monkeypatch.setattr(D, "fork_check", slow)
+    try:
+        (got,) = D.fork_checks([FORK_CHAINS["gnosis"]], deadline=0.05)
+    finally:
+        release.set()
+    assert got.status == D.FAIL and got.what == "gnosis fork upstream rpc.gnosischain.com: no answer within 0.05 s"
 
 
 def test_a_fork_upstream_that_serves_the_block_passes(monkeypatch):
@@ -176,6 +280,12 @@ def test_the_key_is_checked_never_called_and_never_printed(monkeypatch):
     assert "very-secret" not in D.judge_check(["oracle"]).line()
 
 
+def test_no_judges_needs_no_key(monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    got = D.judge_check(["codex:openrouter/x/y"], no_judges=True)
+    assert got == D.Check(D.OK, "OPENROUTER_API_KEY not set (--no-judges: no judge or simulated user is called)")
+
+
 # ---- arms ---------------------------------------------------------------------------------------------
 def test_scripted_arms_resolve_at_the_benchs_version():
     got = D.arm_checks(["oracle", "null"])
@@ -188,6 +298,15 @@ def test_an_unknown_or_uninstalled_arm_says_the_fix(monkeypatch):
     assert unknown.status == D.FAIL and "unknown kind 'bogus'" in unknown.what and "CONTRIBUTING" in unknown.fix
     assert missing.what == "arm codex:openrouter/x/y: its CLI isn't here"
     assert missing.fix == "install it with scripts/install-arms.sh --for codex:openrouter/x/y"
+
+
+def test_a_wallet_or_a_price_the_run_refuses_fails_the_arm(monkeypatch):
+    monkeypatch.setattr(A, "harness_problem", pytest.fail)  # refused before the harness is looked at
+    monkeypatch.setattr(pricing, "register_price", lambda model: model == "openrouter/known/model")
+    wallet, typo, none = D.arm_checks(["hermes:openrouter/known/model|wallet=nope", "codex:openrouter/typo/m", "codex"])
+    assert wallet.status == D.FAIL and "unknown wallet 'nope'" in wallet.what
+    assert typo.what == "arm codex:openrouter/typo/m: no price known for 'openrouter/typo/m'"
+    assert none.what == "arm codex: no model given" and "<kind>:<model>" in none.fix
 
 
 def test_a_harness_problem_without_an_install_hint_points_at_contributing(monkeypatch):
@@ -235,8 +354,10 @@ def test_isolation_is_skipped_off_linux(monkeypatch):
 
 def test_isolation_on_linux_uses_its_own_preflight(monkeypatch):
     monkeypatch.setattr(D.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(isolation, "problems", lambda workers: [])
-    assert D.isolation_check() == D.Check(D.OK, "agent isolation: available")
+    asked = []
+    monkeypatch.setattr(isolation, "problems", lambda workers: asked.append(workers) or [])
+    assert D.isolation_check(4) == D.Check(D.OK, "agent isolation: available for 4 worker(s)")
+    assert D.isolation_check().status == D.OK and asked == [4, 2]  # the run's --workers, 2 by default
     monkeypatch.setattr(isolation, "problems", lambda workers: ["0 agent users for 1 workers"])
     monkeypatch.delenv(isolation.FLAG, raising=False)
     assert D.isolation_check().status == D.WARN  # not requested: runs go unisolated
@@ -256,23 +377,23 @@ def fake_all(monkeypatch, failing=False):
     monkeypatch.setattr(D, "extras_check", lambda impl: D.Check(D.OK, f"extras {impl}"))
     monkeypatch.setattr(D, "anvil_check", lambda: D.Check(D.WARN, "anvil", "foundryup"))
     monkeypatch.setattr(D, "fork_checks", lambda: [D.Check(D.FAIL if failing else D.OK, "gnosis", "set it")])
-    monkeypatch.setattr(D, "judge_check", lambda arms: D.Check(D.OK, "key"))
+    monkeypatch.setattr(D, "judge_check", lambda arms, no_judges: D.Check(D.OK, f"key no_judges={no_judges}"))
     monkeypatch.setattr(D, "arm_checks", lambda arms: [D.Check(D.OK, f"arm {a}") for a in arms])
     monkeypatch.setattr(D, "heldout_check", lambda: D.Check(D.INFO, "held-out"))
-    monkeypatch.setattr(D, "isolation_check", lambda: D.Check(D.SKIP, "isolation"))
+    monkeypatch.setattr(D, "isolation_check", lambda workers: D.Check(D.SKIP, f"isolation {workers}"))
 
 
 def test_checks_run_in_order_and_warnings_dont_fail(monkeypatch, capsys):
     fake_all(monkeypatch)
-    assert [c.what for c in D.checks(["oracle"])] == [
+    assert [c.what for c in D.checks(["oracle"], workers=3, no_judges=True)] == [
         "python",
         "extras bench",
         "anvil",
         "gnosis",
-        "key",
+        "key no_judges=True",
         "arm oracle",
         "held-out",
-        "isolation",
+        "isolation 3",
     ]
     assert D.main(["oracle"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "ready: every check the selected arms need passed"
@@ -285,10 +406,30 @@ def test_a_failure_exits_one(monkeypatch, capsys):
     assert "FAIL  gnosis -> set it" in out and out[-1] == "1 check(s) failed"
 
 
+def test_a_check_that_crashes_is_a_fail_line_and_the_rest_still_print(monkeypatch, capsys):
+    fake_all(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-crash-secret-value")
+
+    def crash():
+        print("anvil started", flush=True)  # what the doctor printed before the crash stays printed
+        raise KeyError("sk-or-v1-crash-secret-value")
+
+    monkeypatch.setattr(D, "anvil_check", crash)
+    assert D.main(["oracle"]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[:3] == ["ok    python", "ok    extras bench", "anvil started"]
+    assert out[3].startswith("FAIL  anvil: the check itself failed: KeyError") and "crash-secret" not in out[3]
+    assert "ok    gnosis -> set it" in out and out[-1] == "1 check(s) failed"
+
+
 def test_run_doctor_parses_the_flag_and_runs_no_trial(monkeypatch):
     seen = []
-    monkeypatch.setattr(D, "main", lambda arms, impl: seen.append((arms, impl)) or 7)
+    monkeypatch.setattr(D, "main", lambda *a: seen.append(a) or 7)
     monkeypatch.setattr(R, "pick", lambda a: pytest.fail("the doctor selected tasks"))
     assert R.main(["--doctor"]) == 7
-    assert R.main(["--doctor", "--arms", "oracle,codex:m", "--connect-impl", "connect"]) == 7
-    assert seen == [(["oracle", "null", "cheater"], connect_impl.BENCH), (["oracle", "codex:m"], connect_impl.CONNECT)]
+    argv = ["--doctor", "--arms", "oracle,codex:m", "--connect-impl", "connect", "--workers", "4", "--no-judges"]
+    assert R.main(argv) == 7
+    assert seen == [
+        (["oracle", "null", "cheater"], connect_impl.BENCH, 2, False),
+        (["oracle", "codex:m"], connect_impl.CONNECT, 4, True),
+    ]
