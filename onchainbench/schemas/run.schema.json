@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "title": "OnchainBench published run",
- "description": "One published run, as the leaderboard renders it. Written by the bench's publish step; this copy is canonical.",
+ "description": "One published run, as the leaderboard renders it. Written by the bench's publish step; the bench's copy (onchainbench/schemas/run.schema.json) is canonical, and the site keeps a byte-identical copy.",
  "type": "object",
  "required": ["schema_version", "bench_version", "run_id", "split", "date", "release_url", "entries"],
  "properties": {
