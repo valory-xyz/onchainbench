@@ -110,7 +110,7 @@ def fake_urlopen(answer, seen=None):
 def test_host_and_redaction_never_show_a_urls_path_or_query():
     assert D.host(KEYED) == "archive.example.org" and D.host("not a url") == "?"
     msg = D._redacted(f"failed at {KEYED}; path v2/sk-secret-123 and apikey=abc456", KEYED)
-    assert "sk-secret" not in msg and "abc456" not in msg and "archive.example.org" in msg
+    assert msg == "failed at archive.example.org; path [redacted] and [redacted]"
 
 
 def test_balance_at_sends_one_get_balance_at_the_block(monkeypatch):
