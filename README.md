@@ -145,7 +145,8 @@ and `step_limit_enforcement` records how each gets it (Codex and OpenClaw have n
 `pe2-<run tag>-<random>`: opaque, so they say nothing about the task. Its per-trial keys are named after them. At its
 end a run deletes only its own keys and moves only its own leftovers from the shared `/tmp` into `results/<run>/tmp`,
 so overlapping runs never take each other's live keys or workspaces. Under agent isolation, each trial's agent files
-in `/tmp` are kept by trial. Leftovers of killed runs are cleaned only on request:
+in `/tmp` are kept by trial. This cleanup runs however the run ends: on an error, Ctrl-C or SIGTERM (which takes
+Ctrl-C's path). SIGKILL can't be caught: leftovers of killed runs are cleaned only on request,
 `python -m onchainbench.run --sweep-leftovers`, while no other run is going on.
 
 ## How a trial runs
@@ -333,7 +334,8 @@ the bench's redaction (`onchainbench/redact.py`) removes the trial's secrets and
 
 `python -m onchainbench.publish <run> --release-url URL` writes `results/<run>/run.json` in the run schema
 (`onchainbench/schemas/run.schema.json`, the canonical copy): entries, pairs (every pair of ranked
-entries), per-trial rows, and for open runs `trajectories.jsonl`. Entries are unverified
+entries), per-trial rows, and for open runs `trajectories.jsonl`. Each entry and each of its block, chain and
+protocol slices counts its failed trials by class (`failures`; the classes are listed in `docs/METHODOLOGY.md`). Entries are unverified
 (self-reported) unless `--verified` is passed, which the maintainers do only for runs Valory produced itself. Held-out runs publish opaque
 task ids (salted with the held-out package's `PUBLIC-ID-SALT`) and no trajectories, and every file is checked for
 held-out ids and instruction text before it is written. `--upload-release TAG`, `--hf-results-repo` and
