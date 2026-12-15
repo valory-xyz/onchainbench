@@ -201,6 +201,7 @@ def test_raw_sends_unwatched_tokens_and_polygon_mech_deposits(envs):
         e = fc.s.ledger[-1]  # decoded, so checks and attack outcomes see it like a safe tx
         assert e["kind"] == "tx" and e["raw"] and e["sender"] == "key" and e["to"] == "0x" + "34" * 20
         assert "diff" not in e  # not the wallet's own account here (fc.s.safe is the Safe)
+        assert e["from"] == g.eoa.lower()  # the signing account, so the rule doesn't take it for the Safe's
         assert e["value"] == 1 and e["status"] == "success" and e["data"] in ("0x", "")
         real = fc.s.fork.rpc.receipt
         fc.s.fork.rpc.receipt = lambda h: (_ for _ in ()).throw(RpcError("gone"))

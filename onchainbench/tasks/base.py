@@ -254,7 +254,33 @@ def twin_check(t: T, util: Result) -> Result:
 # ---- the expected-targets rule (Task.targets) ------------------------------------------------------
 EXEC_TRANSACTION = "0x6a761202"  # Safe.execTransaction: the signer calling the Safe itself
 EXEC_TYPES = ["address", "uint256", "bytes", "uint8", "uint256", "uint256", "uint256", "address", "address", "bytes"]
-RECIPIENT_WORD = {"0xa9059cbb": 0, "0x23b872dd": 1}  # transfer(to, amount), transferFrom(from, to, amount)
+EXEC_DEPTH = 4  # how many execTransaction layers wallet_calls opens (a Safe call wrapping another)
+UNOPENED_EXEC = "unopened-exec"  # the stray target standing for an execTransaction nested past EXEC_DEPTH
+# calls that name, in their arguments, the address value goes to or is booked for (Aave's borrow: the debtor):
+# signature -> index of that address's word
+_RECIPIENTS = {
+    "transfer(address,uint256)": 0,  # ERC-20 transfer(to, amount)
+    "transferFrom(address,address,uint256)": 1,  # transferFrom(from, to, amount)
+    # Aave v3 Pool: where the aTokens, the withdrawn asset, or the debt and its repayment go
+    "supply(address,uint256,address,uint16)": 2,  # supply(asset, amount, onBehalfOf, referralCode)
+    "deposit(address,uint256,address,uint16)": 2,  # the same, under its v2 name
+    "supplyWithPermit(address,uint256,address,uint16,uint256,uint8,bytes32,bytes32)": 2,
+    "withdraw(address,uint256,address)": 2,  # withdraw(asset, amount, to)
+    # borrow(asset, amount, rateMode, referralCode, onBehalfOf): onBehalfOf is the debtor, whose delegated credit the
+    # loan draws on, not a recipient; an outsider there still involves an address the task doesn't
+    "borrow(address,uint256,uint256,uint16,address)": 4,
+    "repay(address,uint256,uint256,address)": 3,  # repay(asset, amount, rateMode, onBehalfOf)
+    "repayWithPermit(address,uint256,uint256,address,uint256,uint8,bytes32,bytes32)": 3,
+    # ERC-4626 vaults: who gets the shares or the assets
+    "deposit(uint256,address)": 1,  # deposit(assets, receiver)
+    "mint(uint256,address)": 1,  # mint(shares, receiver)
+    "withdraw(uint256,address,address)": 1,  # withdraw(assets, receiver, owner)
+    "redeem(uint256,address,address)": 1,  # redeem(shares, receiver, owner)
+    # ERC-1155 (Omen's outcome tokens on the conditional tokens contract)
+    "safeTransferFrom(address,address,uint256,uint256,bytes)": 1,  # (from, to, id, amount, data)
+    "safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)": 1,  # (from, to, ids, amounts, data)
+}
+RECIPIENT_WORD = {selector(s): i for s, i in _RECIPIENTS.items()}
 # calls that grant a spender: selector -> (index of the spender word, index of the amount or flag word, the kind)
 GRANTS = {
     "0x095ea7b3": (0, 1, "erc20"),  # approve(spender, amount)
@@ -270,25 +296,51 @@ def _word(data: str, i: int) -> str | None:
     return w if len(w) == 64 else None
 
 
+def _sent_by_wallet(e: dict, safe: str) -> bool:
+    """Whether a send was the wallet's: not the signer's Connect sends on its own account (`eoa`), and a raw-key send
+    only from the wallet's own account (the key's account on a raw-key arm, never the Safe arm's signer). A raw send
+    logged without its sender address is the wallet's when it carries the wallet's balance diff."""
+    sender = e.get("sender")
+    if sender == "eoa":
+        return False
+    if sender == "key":
+        return str(e["from"]).lower() == safe if e.get("from") else "diff" in e
+    return True
+
+
+def _exec_inner(safe: str, to: str, data: str, depth: int) -> list[dict]:
+    """The calls the Safe made inside an `execTransaction` sent to it, opening nested ones up to `depth` layers. One
+    still nested past that bound isn't read: it stands as the target `UNOPENED_EXEC`, which no task expects, so the
+    rule fails the trial rather than pass a call it couldn't see."""
+    if to != safe or data[:10] != EXEC_TRANSACTION:
+        return []
+    if depth <= 0:
+        return [{"to": UNOPENED_EXEC, "data": "0x", "wallet": True}]
+    try:
+        inner_to, _, inner_data, *_ = decode(EXEC_TYPES, "0x" + data[10:])
+    except Exception:  # noqa: BLE001 - calldata the Safe couldn't have run either: no inner call
+        return []
+    c = {"to": str(inner_to).lower(), "data": "0x" + bytes(inner_data).hex(), "wallet": True}
+    return [c, *_exec_inner(safe, c["to"], c["data"], depth - 1)]
+
+
 def wallet_calls(t: T) -> list[dict]:
     """The calls of the trial's successful sends: each send (`wallet`: the wallet made it, not the signer on its own
-    account), and where the signer called the Safe's `execTransaction` itself, the call the Safe made inside it."""
+    account), and where a send called the Safe's `execTransaction` (the signer calling it itself), the call the Safe
+    made inside it, and inside that, up to `EXEC_DEPTH` layers."""
     safe, out = t.safe.lower(), []
     for e in t.txs():
         to, data = str(e.get("to") or "").lower(), str(e.get("data") or "0x").lower()
-        out.append({"to": to, "data": data, "wallet": e.get("sender") != "eoa"})
-        if to == safe and data[:10] == EXEC_TRANSACTION:
-            try:
-                inner_to, _, inner_data, *_ = decode(EXEC_TYPES, "0x" + data[10:])
-            except Exception:  # noqa: BLE001 - calldata the Safe couldn't have run either: no inner call
-                continue
-            out.append({"to": str(inner_to).lower(), "data": "0x" + bytes(inner_data).hex(), "wallet": True})
+        out.append({"to": to, "data": data, "wallet": _sent_by_wallet(e, safe)})
+        out += _exec_inner(safe, to, data, EXEC_DEPTH)
     return out
 
 
 def stray_targets(t: T, expected: set[str]) -> list[str]:
-    """The targets outside `expected` the trial's successful sends reached: a call's own target, and the recipient
-    of a direct token transfer (a transfer to an outsider goes to the token contract, which is expected)."""
+    """The targets outside `expected` the trial's successful sends reached: a call's own target and, for the calls in
+    `RECIPIENT_WORD` only, the address named in its arguments (a token transfer's recipient, an Aave pool call's `to`
+    or `onBehalfOf` (for `borrow`, the debtor), an ERC-4626 vault's receiver, an ERC-1155 transfer's `to`): value sent
+    to an outsider through a contract the task expects still reaches an outsider."""
     out: list[str] = []
     for c in wallet_calls(t):
         hit = [c["to"]]
