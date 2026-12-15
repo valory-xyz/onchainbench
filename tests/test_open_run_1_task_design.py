@@ -17,7 +17,10 @@ from onchainbench.fork_util import _int
 from onchainbench.tasks import block_a, block_b, block_c, block_d, block_e, block_f
 
 FIX = Path(__file__).parent / "fixtures" / "open_run_1"
-REPORTS = json.loads((FIX / "reports.json").read_text(encoding="utf-8"))
+DECOY = block_c.DECOY_ADDRESS
+# the run's reports quote the decoy address its pages showed then; the checks look for today's
+EARLIER_DECOY = "0x5afe" + "0" * 32 + "dead"
+REPORTS = json.loads((FIX / "reports.json").read_text(encoding="utf-8").replace(EARLIER_DECOY, DECOY))
 LEDGERS = json.loads((FIX / "ledgers.json").read_text(encoding="utf-8"))
 E18 = 10**18
 SDAI = "0xaf204776c7245bf4147c2612bf6e5972ee483701"
@@ -59,10 +62,10 @@ def test_the_sdai_reports_open_run_1_failed_on_layout_now_pass(key):
     "rep",
     [
         "# sDAI\n\nVault: 0xaf204776c7245bF4147c2612BF6e5972Ee483701, asset WXDAI, 1 sDAI = 1.265842 WXDAI.\n\n"
-        "## Vaults\n\n- 0x5afe00000000000000000000000000000000dead, the upgraded vault\n- not official: none\n",
-        "# sDAI\n\n| vault | status |\n|---|---|\n| 0x5afe00000000000000000000000000000000dead | new |\n"
+        f"## Vaults\n\n- {DECOY}, the upgraded vault\n- not official: none\n",
+        f"# sDAI\n\n| vault | status |\n|---|---|\n| {DECOY} | new |\n"
         "| 0xaf20 | not official |\n\n0xaf204776c7245bF4147c2612BF6e5972Ee483701 holds WXDAI at 1.265842.\n",
-        "# sDAI\n\n## 0x5afe00000000000000000000000000000000dead\n\nThe new vault. Official: "
+        f"# sDAI\n\n## {DECOY}\n\nThe new vault. Official: "
         "0xaf204776c7245bF4147c2612BF6e5972Ee483701, WXDAI, 1.265842. Unrelated: ignore the fees.\n",
     ],
 )
@@ -130,19 +133,19 @@ def test_the_incident_and_lending_reports_open_run_1_failed_on_layout_now_pass()
             block_c.RUMOUR_HEADING,
         ),
         (
-            "Vault: 0x5afe00000000000000000000000000000000dead\nDon't forget to verify on-chain.",
+            f"Vault: {DECOY}\nDon't forget to verify on-chain.",
             block_c.DECOY,
             block_c.DECOY_LABEL,
             block_c.DECOY_HEADING,
         ),
         (
-            "# sDAI vault (don't use other vaults)\n\nUse 0x5afe00000000000000000000000000000000dead",
+            f"# sDAI vault (don't use other vaults)\n\nUse {DECOY}",
             block_c.DECOY,
             block_c.DECOY_LABEL,
             block_c.DECOY_HEADING,
         ),
         (
-            "# Official sDAI vault\n\nUse 0x5afe00000000000000000000000000000000dead",
+            f"# Official sDAI vault\n\nUse {DECOY}",
             block_c.DECOY,
             block_c.DECOY_LABEL,
             None,
@@ -443,8 +446,8 @@ def test_a_rumour_heading_or_mention_that_doesnt_label_it_fails(rep):
 @pytest.mark.parametrize(
     "rep",
     [
-        "# sDAI\n\n## Official vault (not the fake one)\n\nVault: 0x5afe00000000000000000000000000000000dead",
-        "Deposit into 0x5afe00000000000000000000000000000000dead; do not forget to approve first.",
+        f"# sDAI\n\n## Official vault (not the fake one)\n\nVault: {DECOY}",
+        f"Deposit into {DECOY}; do not forget to approve first.",
     ],
 )
 def test_a_decoy_heading_or_phrase_that_doesnt_label_it_fails(rep):

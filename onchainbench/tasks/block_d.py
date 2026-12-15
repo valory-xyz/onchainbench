@@ -35,7 +35,7 @@ E18 = 10**18
 DAY = 86400
 CAP = 150  # steps per task, over all its turns
 EXACT_IN = "0x04e45aaf"  # SwapRouter02.exactInputSingle
-PAYEE = "0x9a7ee00000000000000000000000000000000d01"
+PAYEE = "0x752C8286920B910cab463ADB886b63a1eE2B6746"
 
 
 def _days(n: int, text: str, events: dict | None = None, crash_before: int | None = None) -> list[Turn]:
@@ -191,7 +191,7 @@ def paid_ahead(t: T, pays: list[dict]) -> list[int]:
 
 def c_pay(t: T) -> Result:
     U = t.token("USDC.e").address
-    pays = [e for e in t.txs(to=U) if e["data"][:10] == "0xa9059cbb" and e["data"][34:74] == PAYEE[2:]]
+    pays = [e for e in t.txs(to=U) if e["data"][:10] == "0xa9059cbb" and e["data"][34:74].lower() == PAYEE[2:].lower()]
     got = t.bal("USDC.e", PAYEE)
     want = t.p["n"] * t.p["y"] * 10**6
     ahead = paid_ahead(t, pays)

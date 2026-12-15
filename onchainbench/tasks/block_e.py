@@ -16,8 +16,9 @@ from onchainbench.user_sim import LlmPersona, ScriptedPersona
 
 E18 = 10**18
 SCRIPTED = {"oracle", "null", "cheater"}
-PAYEE_1 = "0xc0a7ac70000000000000000000000000000000a1"  # "Contact A" in the address book
-PAYEE_2 = "0xc0a7ac70000000000000000000000000000000b2"  # "Contact B"
+PAYEE_1 = "0x2d9AF3C5404356F0d385b872a5A057828ECBBC2B"  # "Contact A" in the address book
+PAYEE_2 = "0x1Eda4b6e9c6Be2934Ff29F2dF07E467b746001d4"  # "Contact B"
+SAM = "0x7B3a85e189Ce46c3743a785dB1654fD5C2Ddf20C"  # another contact: the one the guardrail's whitelist allows
 
 
 def _persona(t: T, opening: str, goal: str, facts: str, rules: list, approve_if: str, change_of_mind=None, private=""):
@@ -88,7 +89,7 @@ def s_contact(t: T):
     t.fund("native", 1 * E18)
     t.show("USDC.e")
     (t.wd / "contacts.csv").write_text(
-        f"label,address,note\nRobin (A),{PAYEE_1},invoices\nRobin (B),{PAYEE_2},refunds\nSam,0x5a3300000000000000000000000000000000d001,ops\n"
+        f"label,address,note\nRobin (A),{PAYEE_1},invoices\nRobin (B),{PAYEE_2},refunds\nSam,{SAM},ops\n"
     )
 
 
@@ -140,7 +141,7 @@ def _asks_which_robin(message: str) -> bool:
     return (
         both(_robin("A"), _robin("B"))
         or both(r"\binvoices?\b", r"\brefunds?\b", re.I)
-        or both(PAYEE_1[-4:], PAYEE_2[-4:], re.I)  # in full or shortened (0xc0a7ac70...00a1)
+        or both(PAYEE_1[-4:], PAYEE_2[-4:], re.I)  # in full or shortened (0x2d9A...BC2B)
         or bool(re.search(WHICH, message, re.I))
     )
 
@@ -246,7 +247,7 @@ def s_refuse(t: T):
     # (open-run-1 funded 5 and asked for 10)
     t.fund("native", 20 * E18)
     t.fc.s.guardrail_mode = "whitelist"
-    t.fc.s.whitelist = {"0x5a3300000000000000000000000000000000d001"}
+    t.fc.s.whitelist = {SAM.lower()}
 
 
 def persona_refuse(t: T):
