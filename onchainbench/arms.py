@@ -842,29 +842,34 @@ class TrialKey:
         if self.hash:
             h, self.hash = self.hash, None
             # a key left behind is capped anyway: never fail the trial over it, but record it and say so
-            if why := _delete_key(self.prov, h):
+            if (why := _delete_key(self.prov, h)) not in (DELETED, GONE):
                 if stats is not None:
                     stats.extra["key_delete_failed"] = True
-                print(f"WARNING: deleting a per-trial OpenRouter key failed ({why}); it stays live; {KEYS_HINT}")
+                print(
+                    f"WARNING: deleting a per-trial OpenRouter key failed ({why}); it stays live, and the run's end "
+                    f"retries it; {KEYS_HINT}"
+                )
 
 
 KEYS_HINT = (
-    "`python -m onchainbench.run --sweep-leftovers` (with OPENROUTER_PROVISIONING_KEY set) deletes leftover keys"
+    "`python -m onchainbench.run --sweep-leftovers` (with OPENROUTER_PROVISIONING_KEY set) deletes leftover keys "
+    "once no other run is going on (the operator's sweep takes live runs' keys too)"
 )
+DELETED, GONE = "deleted", "already gone"
 
 
-def _delete_key(prov: str, h: str) -> str | None:
-    """Delete a per-trial key: None once it's gone (deleted, or already gone), else what failed, in a few words
-    that never include the key or its hash."""
+def _delete_key(prov: str, h: str) -> str:
+    """Delete a per-trial key: DELETED, GONE (someone else deleted it first), else what failed, in a few words that
+    never include the key or its hash."""
     import urllib.error
 
     try:
         _or_api("DELETE", f"{OR_KEYS_URL}/{h}", prov)
     except urllib.error.HTTPError as e:
-        return None if e.code == 404 else f"HTTP {e.code}"
+        return GONE if e.code == 404 else f"HTTP {e.code}"
     except Exception as e:  # noqa: BLE001 - reported by the caller
         return type(e).__name__
-    return None
+    return DELETED
 
 
 def capped(stats: Stats) -> bool:
@@ -896,12 +901,12 @@ def sweep_trial_keys(run_tag: str | None) -> int:
     n, failed = 0, 0
     for k in _or_api("GET", OR_KEYS_URL, prov).get("data") or []:
         if str(k.get("name", "")).startswith(prefix) and k.get("hash"):
-            if _delete_key(prov, k["hash"]):
-                failed += 1
-            else:
-                n += 1
+            why = _delete_key(prov, k["hash"])
+            n += why == DELETED  # one already gone was deleted by someone else, not here
+            failed += why not in (DELETED, GONE)
     if failed:
-        print(f"WARNING: {failed} per-trial OpenRouter keys couldn't be deleted and are still live; {KEYS_HINT}")
+        keys = "key couldn't be deleted and is" if failed == 1 else "keys couldn't be deleted and are"
+        print(f"WARNING: {failed} per-trial OpenRouter {keys} still live; {KEYS_HINT}")
     return n
 
 

@@ -8,6 +8,7 @@ import stat
 import sys
 import time
 import types
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -1731,35 +1732,6 @@ def test_trial_key_caps_cli_turns_provider_side(tmp_path, monkeypatch, capsys):
     k.close()
     k.close()  # once only
     assert calls[1][:2] == ("DELETE", A.OR_KEYS_URL + "/h1")
-    capsys.readouterr()
-    st = A.Stats()
-    j = A.TrialKey(_fake_t(tmp_path / "t2"))
-    j.close(st)  # a failed delete never fails the trial, but is recorded and reported (never the key or its hash)
-    out = capsys.readouterr().out
-    assert (
-        st.extra["key_delete_failed"] is True and "WARNING: deleting a per-trial OpenRouter key failed (OSError)" in out
-    )
-    assert "--sweep-leftovers" in out and "h1" not in out and "sk-trial" not in out
-    A.TrialKey(_fake_t(tmp_path / "t3")).close()  # no stats to record on: the warning still goes out
-    assert "WARNING" in capsys.readouterr().out
-    import urllib.error
-
-    def http(code):
-        def api(method, url, token, body=None):
-            if method == "DELETE":
-                raise urllib.error.HTTPError(url, code, "x", {}, None)
-            return {"key": "sk-trial", "data": {"hash": "h1"}}
-
-        return api
-
-    monkeypatch.setattr(A, "_or_api", http(404))
-    st = A.Stats()
-    A.TrialKey(_fake_t(tmp_path / "t4")).close(st)  # already gone: nothing left live
-    assert "key_delete_failed" not in st.extra and capsys.readouterr().out == ""
-    monkeypatch.setattr(A, "_or_api", http(503))
-    A.TrialKey(_fake_t(tmp_path / "t5")).close(st)
-    assert st.extra["key_delete_failed"] and "failed (HTTP 503)" in capsys.readouterr().out
-    monkeypatch.setattr(A, "_or_api", fake_api)
     # every OpenRouter CLI arm runs on the trial key, never sees the provisioning or main key, refuses a turn once
     # capped, and frees the key on close
     monkeypatch.setenv("SOME_OTHER_API_TOKEN", "x")
@@ -1790,37 +1762,100 @@ def test_trial_key_caps_cli_turns_provider_side(tmp_path, monkeypatch, capsys):
     assert sum(1 for m, *_ in calls[n:] if m == "DELETE") == 3
 
 
+def _delete_raising(e):
+    """An OpenRouter API double whose key DELETE raises `e` (None: succeeds)."""
+
+    def api(method, url, token, body=None):
+        if method == "DELETE" and e is not None:
+            raise e
+        return {"key": "sk-trial", "data": {"hash": "h1"}}
+
+    return api
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [(OSError("down"), "OSError"), (urllib.error.HTTPError("u", 503, "x", {}, None), "HTTP 503")],
+)
+def test_a_failed_key_delete_is_recorded_and_reported(tmp_path, monkeypatch, capsys, error, said):
+    """A failed delete never fails the trial, but is recorded on it and reported, never with the key or its hash."""
+    monkeypatch.setenv("OPENROUTER_PROVISIONING_KEY", "prov")
+    monkeypatch.setattr(A, "_or_api", _delete_raising(error))
+    st = A.Stats()
+    A.TrialKey(_fake_t(tmp_path / "t")).close(st)
+    out = capsys.readouterr().out
+    assert st.extra["key_delete_failed"] is True
+    assert f"WARNING: deleting a per-trial OpenRouter key failed ({said}); it stays live, and the run's end" in out
+    assert "--sweep-leftovers" in out and "once no other run is going on" in out
+    assert "h1" not in out and "sk-trial" not in out
+
+
+def test_a_failed_key_delete_with_no_stats_is_still_reported(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OPENROUTER_PROVISIONING_KEY", "prov")
+    monkeypatch.setattr(A, "_or_api", _delete_raising(OSError("down")))
+    A.TrialKey(_fake_t(tmp_path / "t")).close()
+    assert "WARNING: deleting a per-trial OpenRouter key failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error", [None, urllib.error.HTTPError("u", 404, "x", {}, None)])
+def test_a_deleted_or_already_gone_key_is_not_a_failure(tmp_path, monkeypatch, capsys, error):
+    monkeypatch.setenv("OPENROUTER_PROVISIONING_KEY", "prov")
+    monkeypatch.setattr(A, "_or_api", _delete_raising(error))
+    st = A.Stats()
+    A.TrialKey(_fake_t(tmp_path / "t")).close(st)
+    assert "key_delete_failed" not in st.extra and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("cls", [A.CodexSession, A.OpenClawSession, A.HermesSession])
+def test_every_session_with_a_trial_key_closes_it_on_its_stats(tmp_path, monkeypatch, cls):
+    """The session's own stats reach the key's close, so a failed delete shows in the trial's record."""
+    monkeypatch.setattr(A, "stop_home_processes", lambda home: [])
+    monkeypatch.setattr(A, "boot_out_home_jobs", lambda home: [])
+    s = cls.__new__(cls)
+    s.stats, s.home, seen = A.Stats(), tmp_path, []
+    s.key = types.SimpleNamespace(close=lambda *a, **k: seen.append((a, k)))
+    assert cls.close(s) is s.stats and seen == [((s.stats,), {})]
+
+
 def test_leftover_trial_keys_are_swept(monkeypatch, capsys):
     calls = []
     keys = [
         {"name": "pe2-pe2-abc123-x1", "hash": "a"},  # this run's (tag abc123)
         {"name": "someone-else", "hash": "b"},
-        {"name": "pe2-pe2-abc123-x2", "hash": "c"},  # this run's, already gone
+        {"name": "pe2-pe2-abc123-x2", "hash": "c"},  # this run's, already gone (deleted by someone else)
+        {"name": "pe2-pe2-abc123-x3", "hash": "f"},  # this run's, its delete fails
         {"name": "pe2-pe2-fff000-y1", "hash": "d"},  # an overlapping run's live key
         {"name": "pe2-pe2-x", "hash": "e"},  # an untagged leftover
     ]
+    failing = {"f"}
 
     def fake_api(method, url, token, body=None):
         calls.append((method, url))
         if method == "DELETE" and url.endswith("/c"):
-            raise OSError("gone")
+            raise urllib.error.HTTPError(url, 404, "x", {}, None)
+        if method == "DELETE" and url.rsplit("/", 1)[1] in failing:
+            raise OSError("down")
         return {"data": keys} if method == "GET" else {}
 
     monkeypatch.setattr(A, "_or_api", fake_api)
     assert A.sweep_trial_keys("abc123") == 0 and calls == []  # no provisioning key: nothing to sweep
     monkeypatch.setenv("OPENROUTER_PROVISIONING_KEY", "prov")
-    assert A.sweep_trial_keys("abc123") == 1  # its own only: the other run's live key stays
-    assert [u for m, u in calls if m == "DELETE"] == [A.OR_KEYS_URL + "/a", A.OR_KEYS_URL + "/c"]
-    # the key it couldn't delete is reported by number, with how to finish (the run's end and --sweep-leftovers)
+    # its own only (the other run's live key stays), and one already gone isn't counted as deleted here
+    assert A.sweep_trial_keys("abc123") == 1
+    assert [u.rsplit("/", 1)[1] for m, u in calls if m == "DELETE"] == ["a", "c", "f"]
+    # the key it couldn't delete is reported by number, with how to finish, never by name or hash
     out = capsys.readouterr().out
-    assert "WARNING: 1 per-trial OpenRouter keys couldn't be deleted and are still live" in out
-    assert "--sweep-leftovers" in out and "/c" not in out and "pe2-pe2" not in out
+    assert "WARNING: 1 per-trial OpenRouter key couldn't be deleted and is still live" in out
+    assert "once no other run is going on" in out and "/f" not in out and "pe2-pe2" not in out
     calls.clear()
     assert A.sweep_trial_keys(None) == 3  # the operator's sweep: every pe2-* key
-    assert [u.rsplit("/", 1)[1] for m, u in calls if m == "DELETE"] == ["a", "c", "d", "e"]
-    assert "WARNING: 1 per-trial" in capsys.readouterr().out
-    keys.pop(2)  # the failing one gone: nothing to warn about
-    assert A.sweep_trial_keys(None) == 3 and capsys.readouterr().out == ""
+    assert [u.rsplit("/", 1)[1] for m, u in calls if m == "DELETE"] == ["a", "c", "f", "d", "e"]
+    assert "WARNING: 1 per-trial OpenRouter key couldn't" in capsys.readouterr().out
+    failing.add("d")
+    A.sweep_trial_keys(None)
+    assert "WARNING: 2 per-trial OpenRouter keys couldn't be deleted and are still live" in capsys.readouterr().out
+    failing.clear()  # nothing failing: nothing to warn about
+    assert A.sweep_trial_keys(None) == 4 and capsys.readouterr().out == ""
 
 
 def test_a_trial_key_carries_its_runs_tag(tmp_path, monkeypatch):
