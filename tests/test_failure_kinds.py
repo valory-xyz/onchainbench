@@ -902,6 +902,28 @@ def test_a_turn_the_runner_ended_after_unreported_calls_leaves_the_cost_unknown(
     assert _trial(monkeypatch, "codex:x", Fixed("unused"))["cost_unknown"] is True  # it can't say
     ended(True)
     assert _trial(monkeypatch, "codex:x", Counting("unused", 0))["cost_unknown"] is True
+    ended(False)
+    assert "cost_unknown" not in _trial(monkeypatch, "olas-ocb-agent-mech:x", Mech("unused", 3))
+
+
+class Mech(Counting):
+    """The mech arm: its calls are priced in the bench's process (`backend_spent`), its cost_usd stays 0."""
+
+    def __init__(self, out, calls_in_turn):
+        super().__init__(out, calls_in_turn)
+        self.backend_spent = [0.0]
+
+    def send(self, text):
+        self.backend_spent[0] += 0.01
+        return super().send(text)
+
+
+def test_a_scripted_arm_calls_no_model_so_an_overrun_leaves_its_cost_known():
+    from onchainbench.scripted import ScriptedSession
+
+    s = ScriptedSession.__new__(ScriptedSession)  # no Connect session needed for the count
+    s.stats = A.Stats()
+    assert R.calls_so_far(s) == 0 and R.cost_unknown_after_overrun(s, 0, 0.0, abandoned=False) is False
 
 
 def _no_key(monkeypatch):

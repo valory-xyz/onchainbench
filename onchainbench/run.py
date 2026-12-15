@@ -121,13 +121,18 @@ def no_call_in_turn(s, before: int | None, overrun: bool) -> bool:
     return not overrun and before is not None and after is not None and after == before
 
 
+def priced_so_far(s) -> float:
+    """What the session's calls were priced at so far: its cost, and the mech arm's spend priced in the bench."""
+    return s.stats.cost_usd + float(getattr(s, "backend_spent", [0.0])[0])
+
+
 def cost_unknown_after_overrun(s, calls_before: int | None, cost_before: float, abandoned: bool) -> bool:
     """Whether a turn the runner ended left the trial's cost unknown: it added no cost, and it made model calls or
     can't say whether it made any (an abandoned call's count is stale). The arms flag their own killed turns
     (CountsCallsLive.killed_turn); this covers a turn the arm's own limit didn't end."""
     after = None if abandoned else calls_so_far(s)
     made = calls_before is None or after is None or after > calls_before
-    return made and s.stats.cost_usd == cost_before
+    return made and priced_so_far(s) == cost_before
 
 
 AGENT_EVENTS = frozenset({"assistant", "reasoning", "tool_call", "tool_result"})  # events only the agent's work makes
@@ -183,7 +188,7 @@ def run_trial_session(arm: str, t: T, sessions_dir: Path | None, kept: dict | No
         turn past the wall clock (A.TURN_SECONDS, the same for every arm) is a timeout, and a turn whose tool call
         found its sandbox unable to start is the bench's failure, whatever the arm said."""
         start, seen = time.monotonic(), len(events())
-        calls_before, cost_before, overrun = calls_so_far(s), s.stats.cost_usd, False
+        calls_before, cost_before, overrun = calls_so_far(s), priced_so_far(s), False
         # an exception that escapes is the bench's own (or a model API failure in it): the trial is infra (trial());
         # every contestant runs in its own process, and its session reports how the turn ended
         reply = W.run_turn(s, text, A.TURN_SECONDS + W.TURN_GRACE_S)  # the runner's hard wall clock

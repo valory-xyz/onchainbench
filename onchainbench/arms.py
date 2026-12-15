@@ -175,10 +175,14 @@ class CountsCallsLive:
         """Around the reading of a turn the bench killed: one that made model calls (or whose count is unknown) and
         added no cost was billed for calls nothing priced (its usage never reported, or reported without a price),
         so the trial's cost is unknown (`cost_unknown`), and cost_usd keeps what was reported."""
-        calls, cost = self.stats.model_calls, self.stats.cost_usd
+        calls, cost = self.stats.model_calls, self._priced()
         yield
-        if self.stats.cost_usd == cost and (self.calls_unknown or self.stats.model_calls > calls):
+        if self._priced() == cost and (self.calls_unknown or self.stats.model_calls > calls):
             self.stats.extra["cost_unknown"] = True
+
+    def _priced(self) -> float:
+        """What the session's calls were priced at so far."""
+        return self.stats.cost_usd
 
 
 class RecordsTranscript:

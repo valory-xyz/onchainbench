@@ -274,6 +274,19 @@ def test_a_killed_turn_counts_its_calls_from_the_session_file(tmp_path, cli, mon
     assert s.model_calls_so_far() == 0 and "cost_unknown" not in s.stats.extra  # no model call: nothing unpriced
 
 
+def test_a_killed_mech_turn_priced_in_the_bench_keeps_its_cost_known(tmp_path, cli):
+    """The mech arm's calls are priced in the bench's process (`backend_spent`), never in cost_usd: a killed turn
+    whose calls the bench priced is known; one whose calls nothing priced is not."""
+    s = O.OcbAgentSession(fake_t(tmp_path), "olas-ocb-agent-mech", "openrouter/m", 500)
+    with s.killed_turn():
+        s.stats.model_calls += 2
+        s.backend_spent[0] += 0.01
+    assert s.stats.cost_usd == 0 and "cost_unknown" not in s.stats.extra
+    with s.killed_turn():
+        s.stats.model_calls += 1
+    assert s.stats.extra["cost_unknown"] is True
+
+
 def test_the_agent_s_event_timing_reaches_the_transcript(tmp_path, cli, monkeypatch):
     """olas-ocb-agent puts `t` (seconds since the turn's start), `dur_s` and `ttft_s` beside each event's message:
     the arm reads its turns as before, and the transcript events keep the timing, from the JSON and from the session

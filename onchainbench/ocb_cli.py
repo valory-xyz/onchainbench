@@ -305,6 +305,10 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
         """Nothing runs between turns: the next turn is a new process resuming the saved session."""
         self.stats.extra["resumes"] = self.stats.extra.get("resumes", 0) + 1
 
+    def _priced(self) -> float:
+        """The mech arm's model spend is priced in the bench's process (`backend_spent`), not in cost_usd."""
+        return self.stats.cost_usd + self.backend_spent[0]
+
     def close(self) -> Stats:
         """The session files go where the run keeps them (copied as the agent reads them), the key is deleted."""
         from onchainbench import isolation
