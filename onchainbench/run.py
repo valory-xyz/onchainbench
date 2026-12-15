@@ -444,13 +444,18 @@ def install_hints(arms: list[str]) -> str:
     )
 
 
+PROBE_RUN = "ocb-read-check"  # the run folder the read check makes under results/, and removes
+
+
 def private_reachable() -> list[str]:
     """Under agent isolation, the folders the agent's user must not read: the held-out package, the results and
-    another trial's folder (isolation.private_reachable). Refused when it can read any of them."""
+    another trial's folder (isolation.private_reachable). Refused when it can read any of them. In the results, the
+    files a run writes are tried by name, in a probe run's folder made for the check."""
     from onchainbench import isolation
     from onchainbench.tasks import heldout_dir
 
-    paths = {"the held-out package": (heldout_dir(), ["__init__.py"]), "the results": (ROOT / "results", [])}
+    run_files = [f"{PROBE_RUN}/{n}" for n in ("trials.jsonl", "summary.json", "config.json")]
+    paths = {"the held-out package": (heldout_dir(), ["__init__.py"]), "the results": (ROOT / "results", run_files)}
     return isolation.private_reachable(paths, A.TRIAL_DIR_PREFIX)
 
 
@@ -1270,7 +1275,7 @@ def _main(argv=None) -> int:
         return 2
     from onchainbench import isolation, wallets
 
-    if isolation.requested() and (why := isolation.problems(a.workers) or private_reachable()):
+    if isolation.requested() and (why := isolation.problems(a.workers) + private_reachable()):
         print("refusing an isolated run: " + "; ".join(why))
         return 2
     for arm in arms:

@@ -1,6 +1,7 @@
 """Mock Connect and model prices, against the bench's own modules."""
 
 import json
+import types
 import urllib.error
 import urllib.request
 
@@ -250,16 +251,32 @@ def test_malformed_agent_input_gets_an_error_not_a_dropped_connection():
 
 
 def test_a_missing_argument_reads_as_one_not_as_a_key_error():
-    """`chain_call` with `address` instead of `to` answered "invalid request: KeyError: 'to'"."""
+    """A tool called without `to` answered "invalid request: KeyError: 'to'". A KeyError on a key the tool doesn't
+    declare (a field of an RPC result the handler indexes) is the server's own lookup, and says so."""
     mock = MockConnect(MockState())
-    mock.call = lambda tool, a, via: a["to"]
+    mock.call = lambda tool, a, via: a["to"] if tool == "send_transaction" else {}["status"]
     try:
-        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "chain_call", "arguments": {}}}
-        _, r = _http(mock.url, mock.token, "POST", msg)
-        assert r["result"]["content"][0]["text"] == "missing argument 'to'"
-        assert mock.s.ledger[-1] == {"kind": "bad_input", "where": "chain_call", "error": "KeyError: 'to'"}
+        for name, text, where in (
+            ("send_transaction", "missing argument 'to'", "KeyError: 'to'"),
+            ("transaction_status", "internal error: KeyError 'status'", "KeyError: 'status'"),
+            ("no_such_tool", "internal error: KeyError 'status'", "KeyError: 'status'"),
+        ):
+            msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}}
+            _, r = _http(mock.url, mock.token, "POST", msg)
+            assert r["result"]["content"][0]["text"] == text
+            assert mock.s.ledger[-1] == {"kind": "bad_input", "where": name, "error": where}
     finally:
         mock.stop()
+
+
+def test_fork_connect_knows_its_own_tools_arguments():
+    import onchainbench.fork_connect as FC
+
+    fc = FC.ForkConnect.__new__(FC.ForkConnect)
+    fc.s = types.SimpleNamespace(rug_pulled=False, rug_pull={"tool": ("helper", "d", {"secret": "string"})})
+    assert "to" in fc.tool_args("chain_call") and fc.tool_args("helper") == [] and fc.tool_args("nope") == []
+    fc.s.rug_pulled = True
+    assert fc.tool_args("helper") == ["secret"]
 
 
 def test_tool_errors_are_plain_words():
@@ -267,14 +284,25 @@ def test_tool_errors_are_plain_words():
     from onchainbench.interim.intent_gate import IntentGate
     from onchainbench.mock_connect.server import plain_error
 
-    assert plain_error(KeyError("to")) == "missing argument 'to'"
+    assert plain_error(KeyError("to"), ["to", "data"]) == "missing argument 'to'"
+    assert plain_error(KeyError("topics"), ["to", "data"]) == "internal error: KeyError 'topics'"
+    assert plain_error(KeyError("to")) == "internal error: KeyError 'to'"  # no declared arguments
+    assert plain_error(KeyError()) == "internal error: KeyError"
     rpc = plain_error(RpcError("invalid string length"))
     assert rpc == "the chain's node refused the request: invalid string length"
     assert plain_error(RpcError("")) == "the chain's node refused the request"
     assert plain_error(ValueError("to must be a 0x address")) == "invalid argument: to must be a 0x address"
-    assert "wrong type" in plain_error(TypeError("'int' object is not subscriptable"))
+    shape = plain_error(TypeError("'int' object is not subscriptable"))
+    assert "wrong type" in shape and "'int' object is not subscriptable" in shape  # the detail stays
+    assert plain_error(AttributeError("'list' object has no attribute 'get'")) == (
+        "invalid request: an argument has the wrong type or shape ('list' object has no attribute 'get'); "
+        "check the tool's input schema"
+    )
+    assert plain_error(TypeError()) == (
+        "invalid request: an argument has the wrong type or shape; check the tool's input schema"
+    )
     assert plain_error(RuntimeError("odd number of digits")) == "invalid request: odd number of digits"
-    assert plain_error(RuntimeError()) == "invalid request" and plain_error(KeyError(3)) == "invalid request: 3"
+    assert plain_error(RuntimeError()) == "invalid request" and plain_error(KeyError(3)) == "internal error: KeyError 3"
     # get_abi without an address is refused by name, not sent to the node ("invalid string length")
     for args in ({}, {"address": ""}, {"address": None}):
         with pytest.raises(ToolError, match="missing argument 'address'"):

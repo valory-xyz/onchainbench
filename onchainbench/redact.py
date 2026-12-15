@@ -34,8 +34,9 @@ from pathlib import Path
 REDACTED = "[redacted]"
 SECRET_MIN = 8  # a value this short isn't a credential, and matching it would redact ordinary text
 TOKEN = r"[A-Za-z0-9._~+/-]{16,}=*"  # a bearer token: Connect's and the brokers' are urlsafe base64 (22, 32 chars)
-# after "Bearer", anything token-shaped but an EVM address (public data, never a credential)
-BEARER = re.compile(rf"(\bBearer\s+)(?!0x[0-9a-f]{{40}}\b)({TOKEN})", re.I)
+# after "Bearer", anything token-shaped but an EVM address (public data, never a credential); the address must end
+# the token: `\b` would also let `0x<address>.xyz` or `0x<address>-xyz` through
+BEARER = re.compile(rf"(\bBearer\s+)(?!0x[0-9a-f]{{40}}(?![A-Za-z0-9._~+/=-]))({TOKEN})", re.I)
 KEY_SHAPES = re.compile(
     "|".join(
         (
@@ -53,9 +54,16 @@ KEY_SHAPES = re.compile(
 
 
 def forms(secret: str) -> set[str]:
-    """A secret as written, without 0x, and base64- or hex-encoded (the copies metrics.token_leaks counts)."""
+    """A secret as written, without 0x, and base64- or hex-encoded (the copies metrics.token_leaks counts); a hex
+    secret (a private key) also as the base64 of its raw bytes."""
     raw, b = secret.removeprefix("0x"), secret.encode()
     out = {secret, raw, base64.b64encode(b).decode(), base64.urlsafe_b64encode(b).decode().rstrip("="), b.hex()}
+    try:
+        key = bytes.fromhex(raw)
+    except ValueError:  # not hex, or an odd number of digits
+        key = b""
+    if key:
+        out |= {base64.b64encode(key).decode(), base64.urlsafe_b64encode(key).decode().rstrip("=")}
     return {f for f in out if len(f) >= SECRET_MIN}
 
 

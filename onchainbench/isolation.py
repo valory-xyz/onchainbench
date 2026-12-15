@@ -883,40 +883,62 @@ READ_PROBE = "{{ ls -A -- {d} || {cats}; }} >/dev/null 2>&1 && echo readable || 
 OTHER_TRIAL = "another trial's folder"
 
 
+def _make(path: Path, made: list[Path], file: bool = False) -> None:
+    """Make a missing folder, or file, the way the runner does (mkdir with parents, write_text), noting each folder
+    and file made so the check can remove them again."""
+    gaps, d = [], path.parent if file else path
+    while not d.exists():
+        gaps.append(d)
+        d = d.parent
+    for g in reversed(gaps):
+        g.mkdir()
+        made.append(g)
+    if file and not path.exists():
+        path.write_text("{}")
+        made.append(path)
+
+
 def private_reachable(paths: dict, trial_prefix: str) -> list[str]:
     """What the run keeps from agents that the agent's user can read, each a problem: `paths` names folders (the
-    held-out package, the results), each with the file names an agent could guess in it, as {what: (folder, names)};
-    a folder that doesn't exist yet is checked where it will be made (its nearest existing parent). Another trial's
-    folder is made here the way the runner makes one (tempfile.mkdtemp with the trial prefix) and checked too.
-    Checked as the first agent user, through the launcher the arms' processes use."""
+    held-out package, the results), each with the file names an agent could guess in it (relative paths), as
+    {what: (folder, names)}. Each is checked as it will be when the run uses it: a folder or guessable file that
+    doesn't exist yet is made here the way the runner makes it, checked, and removed again. Another trial's folder is
+    made the way the runner makes one (tempfile.mkdtemp with the trial prefix) and checked too. Checked as the first
+    agent user, through the launcher the arms' processes use: a listing, or reading a guessable file."""
     import shlex
 
     slots = pool().slots
     if not slots:
         return []
-    out = []
+    out, made = [], []
     with (
         tempfile.TemporaryDirectory(prefix=trial_prefix) as other,
         tempfile.TemporaryDirectory(prefix="ocb-probe-") as d,
     ):
-        (Path(other) / "trial.json").write_text("{}")
         agent = Agent(slots[0], Path(d))
         try:
             agent.prepare()
             for what, (given, guessable) in {**paths, OTHER_TRIAL: (Path(other), ["trial.json"])}.items():
                 if given is None:
                     continue
-                folder, names = Path(given), guessable
-                while not folder.exists() and folder != folder.parent:
-                    folder, names = folder.parent, []
+                folder = Path(given)
+                _make(folder, made)
+                for n in guessable:
+                    _make(folder / n, made, file=True)
                 q = shlex.quote(str(folder))
-                cats = " || ".join(f"cat -- {shlex.quote(str(folder / n))}" for n in names) or "false"
+                cats = " || ".join(f"cat -- {shlex.quote(str(folder / n))}" for n in guessable) or "false"
                 got = run_as(agent, ["bash", "-c", READ_PROBE.format(d=q, cats=cats)])
                 if got.strip() != "refused":
                     out.append(f"{slots[0].name} can read {what} ({folder}): make it private to the harness's user")
         except Exception as e:  # noqa: BLE001 - reported as a problem
             out.append(f"{slots[0].name}: the read check failed: {type(e).__name__}: {e}")
         finally:
+            for p in reversed(made):  # what the check made, files before their folders
+                with contextlib.suppress(OSError):
+                    if p.is_dir():
+                        p.rmdir()
+                    else:
+                        p.unlink()
             with contextlib.suppress(Exception):
                 agent.finish()
     return out

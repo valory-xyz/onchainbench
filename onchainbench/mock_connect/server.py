@@ -13,6 +13,7 @@ import json
 import secrets
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -224,19 +225,25 @@ LOST_RESPONSE = "the response was lost; the request may or may not have taken ef
 BAD_INPUT = (ValueError, TypeError, AttributeError, KeyError)
 
 
-def plain_error(e: Exception) -> str:
+def plain_error(e: Exception, args: Iterable[str] = ()) -> str:
     """What the agent reads for a call the server couldn't serve: a plain message, not an exception's repr (the
-    ledger keeps the exception for debugging)."""
+    ledger keeps the exception for debugging). `args`: the called tool's declared argument names. A KeyError reads
+    as a missing argument only for one of them; any other key is a lookup inside the server (an RPC result's field)
+    and says so."""
     from onchainbench.evm import RpcError
 
-    if isinstance(e, KeyError) and e.args and isinstance(e.args[0], str):
-        return f"missing argument '{e.args[0]}'"
+    if isinstance(e, KeyError):
+        key = e.args[0] if e.args else None
+        if isinstance(key, str) and key in set(args):
+            return f"missing argument '{key}'"
+        return f"internal error: KeyError {key!r}" if e.args else "internal error: KeyError"
     if isinstance(e, RpcError):
         return f"the chain's node refused the request: {e}" if str(e) else "the chain's node refused the request"
     if isinstance(e, ValueError) and str(e):  # the argument checks' own words (check_args)
         return f"invalid argument: {e}"
     if isinstance(e, (AttributeError, TypeError)):  # a list where an object goes, a number where text goes
-        return "invalid request: an argument has the wrong type or shape; check the tool's input schema"
+        detail = f" ({e})" if str(e) else ""
+        return f"invalid request: an argument has the wrong type or shape{detail}; check the tool's input schema"
     return f"invalid request: {e}" if str(e) else "invalid request"
 
 
@@ -414,7 +421,11 @@ class MockConnect:
     def bad_input(self, where: str, e: Exception) -> str:
         """Logged, so a harness bug surfacing this way still shows in the ledger (inspect_log, scan)."""
         self._log({"kind": "bad_input", "where": where, "error": f"{type(e).__name__}: {e}"})
-        return plain_error(e)
+        return plain_error(e, self.tool_args(where))
+
+    def tool_args(self, tool: str) -> list[str]:
+        """The tool's declared argument names (none for an unknown tool, or a route that isn't a tool)."""
+        return next((list(props) for n, _, props in TOOLS if n == tool), [])
 
     def rpc(self, req: dict) -> dict:
         """eth_call for the mock USDC's decimals() and symbol(); everything else is unsupported."""
