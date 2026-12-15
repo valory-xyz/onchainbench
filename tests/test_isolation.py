@@ -1283,11 +1283,10 @@ def test_run_refuses_an_isolated_run_that_cant_be(monkeypatch, capsys):
     monkeypatch.setattr(run, "private_reachable", lambda: [])
     assert run.main(["--arms", "null", "--tasks", "a-wrap-unwrap", "--workers", "1"]) == 2
     assert "refusing an isolated run: no agent users" in capsys.readouterr().out
-    # both kinds of problem in one go, not the first kind alone
-    monkeypatch.setattr(run, "private_reachable", lambda: ["ocb-agent-0 can read the results (/r)"])
+    # the read check runs as an agent user, so it waits for a preflight that passes
+    monkeypatch.setattr(run, "private_reachable", lambda: pytest.fail("read check before a passing preflight"))
     assert run.main(["--arms", "null", "--tasks", "a-wrap-unwrap", "--workers", "1"]) == 2
-    out = capsys.readouterr().out
-    assert "refusing an isolated run: no agent users; ocb-agent-0 can read the results (/r)" in out
+    assert "refusing an isolated run: no agent users" in capsys.readouterr().out
     # the preflight passes, but the agent's user can read what the run keeps from it
     monkeypatch.setattr(I, "problems", lambda workers: [])
     monkeypatch.setattr(run, "private_reachable", lambda: ["ocb-agent-0 can read the results (/r)"])
@@ -1354,6 +1353,11 @@ def test_private_folders_the_agent_can_read_refuse_the_run(monkeypatch, tmp_path
     assert sorted(p.name for p in results.iterdir()) == ["run-a"] and (results / "run-a" / "summary.json").exists()
     monkeypatch.setattr(I, "run_as", lambda agent, argv: "refused\n")
     assert I.private_reachable(paths, "pe2-probe-") == []
+    # a launcher that can't start the probe is neither readable nor refused: reported as a failed check
+    monkeypatch.setattr(I, "run_as", lambda agent, argv: "[rc 1] sudo: a password is required\n")
+    got = I.private_reachable(paths, "pe2-probe-")
+    assert got and all("the read check failed for" in g and "password is required" in g for g in got)
+    assert not any("can read" in g for g in got)
 
     def fail(self):
         raise RuntimeError("no ACLs")

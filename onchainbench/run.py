@@ -1275,7 +1275,8 @@ def _main(argv=None) -> int:
         return 2
     from onchainbench import isolation, wallets
 
-    if isolation.requested() and (why := isolation.problems(a.workers) + private_reachable()):
+    # the read check runs as an agent user, so only once the preflight says those users and their launcher work
+    if isolation.requested() and (why := isolation.problems(a.workers) or private_reachable()):
         print("refusing an isolated run: " + "; ".join(why))
         return 2
     for arm in arms:

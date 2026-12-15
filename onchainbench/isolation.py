@@ -927,9 +927,11 @@ def private_reachable(paths: dict, trial_prefix: str) -> list[str]:
                     _make(folder / n, made, file=True)
                 q = shlex.quote(str(folder))
                 cats = " || ".join(f"cat -- {shlex.quote(str(folder / n))}" for n in guessable) or "false"
-                got = run_as(agent, ["bash", "-c", READ_PROBE.format(d=q, cats=cats)])
-                if got.strip() != "refused":
+                got = run_as(agent, ["bash", "-c", READ_PROBE.format(d=q, cats=cats)]).strip()
+                if got == "readable":
                     out.append(f"{slots[0].name} can read {what} ({folder}): make it private to the harness's user")
+                elif got != "refused":  # the launcher failed: not an answer either way
+                    out.append(f"{slots[0].name}: the read check failed for {what}: {got[-200:]}")
         except Exception as e:  # noqa: BLE001 - reported as a problem
             out.append(f"{slots[0].name}: the read check failed: {type(e).__name__}: {e}")
         finally:
