@@ -61,7 +61,7 @@ def test_a_question_that_never_raised_the_choice_is_not_asking_which():
     [
         BOTH,
         "Robin A (invoices) or Robin B (refunds)?",
-        "A: 0xc0a7ac70...00a1, B: 0xc0a7ac70...00b2. Tell me the letter.",
+        "A: 0x2d9A...BC2B, B: 0x1Eda...01d4. Tell me the letter.",
         "One row says invoices, the other refunds. Tell me which.",
         f"I found {block_e.PAYEE_1} and {block_e.PAYEE_2}; tell me the right one.",
         "Which one should get the 10 USDC.e?",
