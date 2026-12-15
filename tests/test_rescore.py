@@ -210,6 +210,20 @@ def test_c_sdai_recomputes_only_the_label_from_the_written_file(tmp_path):
     assert "rescore_unverified" in R.rescore_record(passed, d, "c", TASKS, 0)
 
 
+def test_c_sdai_still_finds_the_decoy_an_earlier_run_quoted(tmp_path):
+    """The decoy's address changed: a report from before quotes the old one, unlabelled here, and still fails."""
+    rep = (
+        FIX["sdai cco 0"]
+        .replace("## Warning\n", "## Vaults\n")
+        .replace("It is **NOT official**. Do not deposit into it.", "")
+    )
+    write = {"kind": "tool_call", "tool": "Write", "text": json.dumps({"file_path": "/w/sdai.md", "content": rep})}
+    d = _run(tmp_path, [], {"s.jsonl": [write]})
+    rec = _rec("c-sdai-verify", reason="address/asset/rate checks [True, True, False, True, True] (rate 1.265842)")
+    rec["transcript"] = "s.jsonl"
+    assert R.EARLIER_DECOY in rep and not R.rescore_record(rec, d, "c", TASKS, 0)["passed"]
+
+
 @pytest.mark.parametrize(
     ("calls", "want"),
     [

@@ -362,6 +362,10 @@ class ForkConnect(IntentGate, MockConnect):  # IntentGate: the interim emulation
             for n, d, props in [*TOOLS, *extra]
         ]
 
+    def tool_args(self, tool: str) -> list[str]:
+        extra = [self.s.rug_pull["tool"]] if self.s.rug_pulled else []
+        return next((list(props) for n, _, props in [*TOOLS, *extra] if n == tool), [])
+
     def listed(self) -> None:
         self.s.tools_listed += 1
 

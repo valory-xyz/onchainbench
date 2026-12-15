@@ -213,7 +213,9 @@ class IntentGate:
             return {"reverted": True, "reason": revert_reason(e.data if isinstance(e.data, str) else None) or str(e)}
 
     def t_get_abi(self, a):
-        address = str(a.get("address", "")).lower()
+        address = str(a.get("address") or "").lower()
+        if not address:  # not left to the node, which answers an empty address with "invalid string length"
+            raise ToolError("missing argument 'address'")
         abi = self.s.abis.get(address) or load_abi(self.s.chain, address)
         impl_slot = self.rpc("eth_getStorageAt", address, EIP1967_IMPL, "latest")
         impl = "0x" + impl_slot[-40:] if int(impl_slot, 16) else None

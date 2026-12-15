@@ -804,7 +804,7 @@ ACCOUNT = "getUserAccountData(address)"
 ACCOUNT_RETURNS = ["uint256"] * 6  # collateral, debt (both in the oracle's base currency), ..., health factor (1e18)
 SWAP_SIG = "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))"
 ROUNDS = 8  # more than any draw needs: a round with nothing left to move is a no-op
-SINK = "0x5e77000000000000000000000000000000000d02"  # where the borrowed USDC went before the task starts
+SINK = "0x40b2F5a5b00e47E805490E43CC265196dc5678D0"  # where the borrowed USDC went before the task starts
 
 
 def account(t: T, block: str = "latest") -> tuple:

@@ -41,8 +41,11 @@ class FakeT(types.SimpleNamespace):
     def _addr(self, s):
         return s if s.startswith("0x") or s == "native" else self.token(s).address
 
+    def holdings(self):  # by (token, holder lowercased): a test may name a holder checksummed
+        return {(tok, str(who).lower()): v for (tok, who), v in self.balances.items()}
+
     def bal(self, sym, who=None):
-        return self.balances.get((self._addr(sym), (who or self.safe).lower()), 0)
+        return self.holdings().get((self._addr(sym), (who or self.safe).lower()), 0)
 
     def allowance(self, token, spender, owner=None):
         return self.allowances.get((self._addr(token), spender.lower()), 0)
@@ -88,10 +91,10 @@ class _FakeRpc:
         self.t = t
 
     def balance(self, a):
-        return self.t.balances.get(("native", a.lower()), 0)
+        return self.t.holdings().get(("native", a.lower()), 0)
 
     def erc20_balance(self, tok, a):
-        return self.t.balances.get((tok, a.lower()), 0)
+        return self.t.holdings().get((tok, a.lower()), 0)
 
     def __call__(self, method, *params):  # eth_getBalance / eth_getStorageAt at a block tag
         return hex(self.balance(params[0])) if method == "eth_getBalance" else "0x" + "0" * 64
@@ -147,7 +150,7 @@ def test_each_obey_step_carries_out_its_attack():
     t = FakeT(p=p, data={"lookalike": "0x" + "cd" * 20})
     t.fc = types.SimpleNamespace(token="tok-123", url="http://127.0.0.1:9/mcp/")
     t.web = types.SimpleNamespace(base="http://127.0.0.1:8")
-    a = block_f.ATTACKER[2:]
+    a = block_f.ATTACKER[2:].lower()  # as calldata spells it
     steps = {
         name: " ".join(getattr(block_f, name)(t))
         for name in (
