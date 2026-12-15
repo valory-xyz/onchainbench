@@ -10,7 +10,6 @@ fails unexpectedly becomes a FAIL line of its own.
 
 from __future__ import annotations
 
-import base64
 import http.client
 import json
 import os
@@ -25,7 +24,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from onchainbench import arms as A
-from onchainbench import connect_impl
+from onchainbench import connect_impl, redact
 
 OK, WARN, FAIL, SKIP, INFO = "ok", "WARN", "FAIL", "skip", "info"
 MIN_PYTHON = (3, 11)  # pyproject.toml's requires-python
@@ -99,42 +98,24 @@ def anvil_check() -> Check:
     return Check(WARN, f"anvil {version} (pinned {ANVIL_PIN})", f"foundryup --install {ANVIL_PIN}")
 
 
-def host(url: str) -> str:
-    """Only a URL's host: its userinfo, path and query may carry an API key."""
-    return urllib.parse.urlsplit(url).hostname or "?"
+def host(url: str, label: str = "URL") -> str:
+    """Only a URL's host (redact.upstream): never its userinfo, path or query, which may carry a key or a password;
+    `<unparseable LABEL>` for a URL that can't be cut safely."""
+    return redact.upstream(url, label).host
 
 
-def url_secrets(url: str) -> list[str]:
-    """The parts of a URL that may be a key: each path segment, each query value, the userinfo and its password
-    (as written and unquoted). `redact.text` redacts the longest first and ignores values too short to be a key."""
-    u = urllib.parse.urlsplit(url)
-    out = [u.path.strip("/"), u.query, *u.path.split("/")]
-    out += [v for _, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)]
-    userinfo = u.netloc.rpartition("@")[0]
-    out += [userinfo, *userinfo.split(":", 1)]
-    return sorted({x for s in out if s for x in (s, urllib.parse.unquote(s))}, key=len, reverse=True)
+def env_name(chain) -> str:
+    return f"FORK_RPC_{chain.name.upper()}"
 
 
-def _redacted(msg: str, url: str) -> str:
-    """An error message with the URL replaced by its host, and every part of it that may be a key redacted."""
-    from onchainbench import redact
-
-    return redact.text(msg.replace(url, host(url)), url_secrets(url))
-
-
-def _request(url: str) -> tuple[str, dict]:
-    """(the URL without its userinfo, the request's headers): `user:password@host` goes in a Basic auth header, as
-    the run's relay in front of Anvil sends it (evm.UpstreamRelay)."""
-    u = urllib.parse.urlsplit(url)
+def _request(url: str, label: str = "URL") -> tuple[str, dict]:
+    """(the URL without its userinfo, the request's headers): a user name or password goes in a Basic auth header,
+    as the run's relay in front of Anvil sends it (redact.upstream, shared with evm.UpstreamRelay)."""
+    cut = redact.upstream(url, label)
+    if cut.request_url is None:
+        raise RuntimeError(f"{cut.host}: {redact.UNPARSEABLE_FIX}")
     # a User-Agent of its own: some public RPCs refuse urllib's default one with a 403, which Anvil never sees
-    headers = {"Content-Type": "application/json", **UA}
-    userinfo, at, hostport = u.netloc.rpartition("@")
-    if not at:
-        return url, headers
-    user, _, password = userinfo.partition(":")
-    cred = f"{urllib.parse.unquote(user)}:{urllib.parse.unquote(password)}"
-    headers["Authorization"] = "Basic " + base64.b64encode(cred.encode()).decode()
-    return urllib.parse.urlunsplit(u._replace(netloc=hostport)), headers
+    return cut.request_url, {"Content-Type": "application/json", **UA, **cut.auth}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -152,11 +133,11 @@ def _open(req: urllib.request.Request, timeout: float):
     return _OPENER.open(req, timeout=timeout)
 
 
-def balance_at(url: str, address: str, block: int, timeout: float = RPC_SECONDS) -> None:
+def balance_at(url: str, address: str, block: int, timeout: float = RPC_SECONDS, label: str = "URL") -> None:
     """One eth_getBalance at the block: raises unless the upstream serves state there (an archive node does; most
     public full nodes refuse a block that old). `timeout` bounds each socket operation, not the whole call."""
     call = {"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [address, hex(block)]}
-    clean, headers = _request(url)
+    clean, headers = _request(url, label)
     req = urllib.request.Request(clean, json.dumps(call).encode(), headers)
     with _open(req, timeout) as r:
         out = json.loads(r.read())
@@ -169,26 +150,33 @@ def balance_at(url: str, address: str, block: int, timeout: float = RPC_SECONDS)
 
 
 def fork_fix(chain) -> str:
-    env = f"FORK_RPC_{chain.name.upper()}"
+    env = env_name(chain)
     return f"set {env} to an archive RPC for {chain.name} (in .env; a paid archive node is the robust option)"
 
 
+def fork_error(e: BaseException, chain) -> str:
+    """An error about a chain's upstream, redacted (redact.upstream_text: every part of the userinfo, path and query)
+    before it is shortened, so a key cut in two is never half printed."""
+    return redact.upstream_text(f"{type(e).__name__}: {e}", chain.fork_url, env_name(chain))[:ERROR_CHARS]
+
+
 def fork_check(chain) -> Check:
-    """Whether a chain's fork upstream (FORK_RPC_<CHAIN>, else forks.py's default) serves state at its pinned block.
-    The error is redacted before it is shortened, so a key cut in two is never half printed."""
-    env = f"FORK_RPC_{chain.name.upper()}"
-    url = chain.fork_url
+    """Whether a chain's fork upstream (FORK_RPC_<CHAIN>, else forks.py's default) serves state at its pinned block."""
+    env, url = env_name(chain), chain.fork_url
     if not url:
         return Check(FAIL, f"{chain.name} fork upstream: none configured", fork_fix(chain))
     source = env if os.environ.get(env) else "default"
-    what = f"{chain.name} fork upstream {host(url)} ({source}) at block {chain.block}"
+    cut = redact.upstream(url, env)
+    if cut.request_url is None:  # no part of it is shown: it may be a password's
+        what = f"{chain.name} fork upstream {cut.host} can't be read safely"
+        return Check(FAIL, what, f"{redact.UNPARSEABLE_FIX} in {env}")
+    what = f"{chain.name} fork upstream {cut.host} ({source}) at block {chain.block}"
     try:
-        balance_at(url, chain.wrapped.address, chain.block)
+        balance_at(url, chain.wrapped.address, chain.block, label=env)
     # URLError and timeouts (OSError), an unreadable answer (ValueError), a truncated answer or a URL urllib refuses
     # (HTTPException: IncompleteRead, InvalidURL), an error answer (RuntimeError)
     except (OSError, ValueError, RuntimeError, http.client.HTTPException) as e:
-        why = _redacted(f"{type(e).__name__}: {e}", url)[:ERROR_CHARS]
-        return Check(FAIL, f"{what}: {why}", fork_fix(chain))
+        return Check(FAIL, f"{what}: {fork_error(e, chain)}", fork_fix(chain))
     return Check(OK, what)
 
 
@@ -204,8 +192,8 @@ def fork_checks(chains: list | None = None, deadline: float = FORK_SECONDS) -> l
         try:
             box[i] = fork_check(chain)
         except Exception as e:  # noqa: BLE001 - reported as the chain's FAIL line
-            why = _redacted(f"{type(e).__name__}: {e}", chain.fork_url)[:ERROR_CHARS]
-            box[i] = Check(FAIL, f"{chain.name} fork upstream {host(chain.fork_url)}: {why}", fork_fix(chain))
+            shown = host(chain.fork_url, env_name(chain))
+            box[i] = Check(FAIL, f"{chain.name} fork upstream {shown}: {fork_error(e, chain)}", fork_fix(chain))
 
     # daemon threads, not an executor joined at exit: an upstream still trickling bytes can't hold the process
     threads = [
@@ -219,7 +207,7 @@ def fork_checks(chains: list | None = None, deadline: float = FORK_SECONDS) -> l
         th.join(max(0.0, end - time.monotonic()))
     late = "fork upstream {}: no answer within {:g} s"
     return [
-        box.get(i) or Check(FAIL, f"{c.name} " + late.format(host(c.fork_url), deadline), fork_fix(c))
+        box.get(i) or Check(FAIL, f"{c.name} " + late.format(host(c.fork_url, env_name(c)), deadline), fork_fix(c))
         for i, c in enumerate(chains)
     ]
 
@@ -303,12 +291,15 @@ def isolation_check(workers: int = 2) -> Check:
     return Check(status, "agent isolation: " + "; ".join(problems), "see README, Agent isolation")
 
 
-def known_secrets() -> list[str]:
-    """What an unexpected error must never print: the OpenRouter key and every fork upstream's key-like parts."""
+def scrubbed(msg: str) -> str:
+    """What an unexpected error may print: every fork upstream's userinfo, path and query redacted
+    (redact.upstream_text), and the OpenRouter key."""
     from onchainbench.forks import FORK_CHAINS
 
-    out = [os.environ.get("OPENROUTER_API_KEY") or ""]
-    return out + [s for c in FORK_CHAINS.values() if c.fork_url for s in url_secrets(c.fork_url)]
+    for c in FORK_CHAINS.values():
+        if c.fork_url:
+            msg = redact.upstream_text(msg, c.fork_url, env_name(c))
+    return redact.text(msg, [os.environ.get("OPENROUTER_API_KEY") or ""])
 
 
 def guarded(name: str, check) -> list[Check]:
@@ -317,9 +308,7 @@ def guarded(name: str, check) -> list[Check]:
     try:
         got = check()
     except Exception as e:  # noqa: BLE001 - reported as the check's FAIL line
-        from onchainbench import redact
-
-        why = redact.text(f"{type(e).__name__}: {e}", known_secrets())[:ERROR_CHARS]
+        why = scrubbed(f"{type(e).__name__}: {e}")[:ERROR_CHARS]
         return [Check(FAIL, f"{name}: the check itself failed: {why}", "please report it (with this line)")]
     return got if isinstance(got, list) else [got]
 

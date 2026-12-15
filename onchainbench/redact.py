@@ -24,6 +24,7 @@ import argparse
 import base64
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 REDACTED = "[redacted]"
@@ -51,6 +52,83 @@ def forms(secret: str) -> set[str]:
     raw, b = secret.removeprefix("0x"), secret.encode()
     out = {secret, raw, base64.b64encode(b).decode(), base64.urlsafe_b64encode(b).decode().rstrip("="), b.hex()}
     return {f for f in out if len(f) >= SECRET_MIN}
+
+
+@dataclass(frozen=True)
+class Upstream:
+    """An upstream RPC URL (FORK_RPC_<CHAIN>), cut once for everything that shows it, sends to it or redacts it.
+
+    - `host`: what a message may show: the hostname, never the userinfo, path or query; `<unparseable LABEL>` when
+      the URL can't be cut safely (a reserved character such as `/ ? # @` left unencoded in the user name or
+      password moves part of it into what would be the host, the port or the path).
+    - `request_url`: the URL without its userinfo (None when unparseable); `auth`: its Basic Authorization header,
+      sent whenever a user name or a password is given.
+    - `secrets`: every part of the userinfo, path and query, as written and decoded, the userinfo's base64 (the
+      header's value), with no minimum length: all of it is redacted from a message about this URL.
+    - `parts`: the decoded user name, password, path segments and query values (arms.url_credentials picks the ones
+      long enough to be a credential); `password`: the decoded password ("" without one).
+    """
+
+    host: str
+    request_url: str | None
+    auth: dict = field(default_factory=dict)
+    secrets: tuple[str, ...] = ()
+    parts: tuple[str, ...] = ()
+    password: str = ""
+
+
+_PIECES = re.compile(r"[/:@?#&=;]+")
+UNPARSEABLE_FIX = "percent-encode reserved characters (/ ? # @ :) in its user name and password"
+
+
+def upstream(url: str, label: str = "fork RPC URL") -> Upstream:
+    """`url` cut into what may be shown, sent and redacted (`Upstream`)."""
+    from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+
+    rest = url.partition("://")[2] or url
+    try:
+        u = urlsplit(url)
+        u.port  # noqa: B018 - raises for a port that isn't a number: part of a password cut at a reserved character
+    except ValueError:
+        u = None
+    if u is None or u.scheme not in ("http", "https") or not u.hostname or "@" in u.path + u.query + u.fragment:
+        pieces = [rest, *_PIECES.split(rest)]
+        return Upstream(f"<unparseable {label}>", None, secrets=_forms_of(pieces))
+    userinfo, at, hostport = u.netloc.rpartition("@")
+    raw_user, _, raw_password = userinfo.partition(":")
+    user, password = unquote(raw_user), unquote(raw_password)
+    values = [v for _, v in parse_qsl(u.query, keep_blank_values=True)]
+    segments = [unquote(s) for s in u.path.split("/")]
+    auth, basic = {}, ""
+    if user or password:
+        basic = base64.b64encode(f"{user}:{password}".encode()).decode()
+        auth = {"Authorization": f"Basic {basic}"}
+    pieces = [userinfo, raw_user, raw_password, user, password, basic, u.path.strip("/"), u.query]
+    pieces += [*u.path.split("/"), *segments, *values]
+    return Upstream(
+        u.hostname,
+        urlunsplit(u._replace(netloc=hostport)) if at else url,
+        auth,
+        _forms_of(pieces),
+        tuple(dict.fromkeys(x for x in [user, password, *segments, *values] if x)),
+        password,
+    )
+
+
+def _forms_of(pieces: list[str]) -> tuple[str, ...]:
+    from urllib.parse import unquote
+
+    return tuple(sorted({x for p in pieces if p for x in (p, unquote(p))}, key=len, reverse=True))
+
+
+def upstream_text(s: str, url: str, label: str = "fork RPC URL") -> str:
+    """A message about `url` with the URL shown as its host and every part of its userinfo, path and query redacted,
+    however short (one pass, longest first, so no fragment of a longer secret is left), then `text`'s patterns."""
+    up = upstream(url, label)
+    s = s.replace(url, "\0")
+    if up.secrets:
+        s = re.sub("|".join(map(re.escape, up.secrets)), REDACTED, s, flags=re.I)
+    return text(s.replace("\0", up.host))
 
 
 def text(s: str, secrets: Iterable[str] = ()) -> str:

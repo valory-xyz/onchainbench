@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from onchainbench import arms as A
-from onchainbench import connect_impl, evm, isolation, pricing, tasks
+from onchainbench import connect_impl, evm, isolation, pricing, redact, tasks
 from onchainbench import doctor as D
 from onchainbench import run as R
 from onchainbench.forks import FORK_CHAINS
@@ -121,9 +121,50 @@ def fake_urlopen(answer, seen=None):
 
 
 def test_host_and_redaction_never_show_a_urls_path_or_query():
-    assert D.host(KEYED) == "archive.example.org" and D.host("not a url") == "?"
-    msg = D._redacted(f"failed at {KEYED}; path v2/sk-secret-123 and apikey=abc456", KEYED)
+    assert D.host(KEYED) == "archive.example.org" and D.host("not a url") == "<unparseable URL>"
+    msg = redact.upstream_text(f"failed at {KEYED}; path v2/sk-secret-123 and apikey=abc456", KEYED)
     assert msg == "failed at archive.example.org; path [redacted] and [redacted]"
+
+
+@pytest.mark.parametrize(
+    "url, password",
+    [
+        ("https://bob:pw42@h.example/rpc", "pw42"),  # short: no minimum length for a URL's parts
+        ("https://bob:p%40ss99@h.example/rpc", "p@ss99"),  # percent-encoded, printed decoded
+        ("https://bob:p%40ss99@h.example/rpc", "p%40ss99"),  # or as written
+        ("https://:pw42only@h.example/rpc", "pw42only"),  # a password and no user name
+    ],
+)
+def test_a_password_however_short_or_encoded_is_never_printed(monkeypatch, url, password):
+    line = fail_with(monkeypatch, url, RuntimeError(f"bad credentials {password} for {url}"))
+    assert password not in line and "h.example" in line
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://bob:QZ/xk1234@h.example/rpc",  # '/' in the password: 'QZ' would be the port, the rest the path
+        "https://bob:QZ?xk1234@h.example/rpc",  # '?'
+        "https://bob:QZ#xk1234@h.example/rpc",  # '#'
+        "https://bob:QZ:xk1234@h.example:x/rpc",  # a port that isn't one
+        "ws://bob:QZxk1234@h.example/rpc",  # not http(s)
+    ],
+)
+def test_a_url_that_cant_be_cut_safely_shows_no_part_of_it(monkeypatch, url):
+    monkeypatch.setenv("FORK_RPC_BASE", url)
+    monkeypatch.setattr(D, "_open", lambda req, timeout: pytest.fail("sent to an unparseable URL"))
+    got = D.fork_check(FORK_CHAINS["base"])
+    assert got.what == "base fork upstream <unparseable FORK_RPC_BASE> can't be read safely"
+    assert "percent-encode" in got.fix and not any(p in got.line() for p in ("QZ", "xk1234", "bob", "h.example"))
+    with pytest.raises(RuntimeError, match=r"^<unparseable URL>: percent-encode"):
+        D._request(url)
+
+
+def test_an_unencoded_at_sign_in_the_password_and_the_echoed_basic_value_are_redacted(monkeypatch):
+    url = "https://bob:p@ss99@h.example/rpc"  # the last '@' ends the userinfo, as urllib reads it
+    basic = base64.b64encode(b"bob:p@ss99").decode()
+    line = fail_with(monkeypatch, url, RuntimeError(f"401 for p@ss99 (Authorization: Basic {basic})"))
+    assert "p@ss99" not in line and basic not in line and "fork upstream h.example" in line
 
 
 def test_balance_at_sends_one_get_balance_at_the_block(monkeypatch):
@@ -196,7 +237,7 @@ def test_a_password_a_bare_echoed_key_and_a_url_with_a_space_are_never_printed(m
         "https://u:PASSWORD9876@h.example/x",
         http.client.InvalidURL("nonnumeric port: 'PASSWORD9876@h.example'"),
     )
-    assert "PASSWORD9876" not in line and "InvalidURL" in line
+    assert "PASSWORD9876" not in line  # every part is redacted, the one-letter user name too
     line = fail_with(
         monkeypatch,
         "https://h.example/v3/SUPERSECRETKEY",
@@ -289,7 +330,7 @@ def test_a_redirect_is_refused_and_the_other_host_never_gets_the_password(monkey
 
 def test_a_fork_upstream_that_serves_the_block_passes(monkeypatch):
     monkeypatch.delenv("FORK_RPC_GNOSIS", raising=False)
-    monkeypatch.setattr(D, "balance_at", lambda url, address, block: None)
+    monkeypatch.setattr(D, "balance_at", lambda url, address, block, label: None)
     got = D.fork_check(FORK_CHAINS["gnosis"])
     assert got == D.Check(D.OK, "gnosis fork upstream rpc.gnosischain.com (default) at block 49193000")
 
@@ -297,7 +338,7 @@ def test_a_fork_upstream_that_serves_the_block_passes(monkeypatch):
 def test_a_failing_upstream_names_the_env_var_and_never_its_key(monkeypatch):
     monkeypatch.setenv("FORK_RPC_BASE", KEYED)
 
-    def refuse(url, address, block):
+    def refuse(url, address, block, label):
         raise urllib.error.URLError(f"no route to {url}")
 
     monkeypatch.setattr(D, "balance_at", refuse)

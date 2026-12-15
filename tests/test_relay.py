@@ -2,12 +2,14 @@
 upstream that drops idle connections, a slow upstream, and large responses. A wrong answer here would silently corrupt
 every trial on a fork, so each request must get exactly its own response."""
 
+import base64
 import concurrent.futures as cf
 import http.client
 import http.server
 import json
 import threading
 import time
+import typing
 
 import pytest
 
@@ -22,8 +24,10 @@ class Echo(http.server.BaseHTTPRequestHandler):
     drop_every = 0  # close the connection after every n-th response, as upstreams do with idle keep-alives
     served = 0
     answered = 0  # responses written or failed: a slow answer may come after the relay gave up on it
+    auth: typing.ClassVar[list] = []  # each request's Authorization header (None without one)
 
     def do_POST(self):
+        type(self).auth.append(self.headers.get("Authorization"))
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         time.sleep(type(self).delay)
         body = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": req["params"]}).encode()
@@ -46,7 +50,7 @@ class Echo(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def upstream():
-    Echo.delay, Echo.drop_every, Echo.served, Echo.answered = 0.0, 0, 0, 0
+    Echo.delay, Echo.drop_every, Echo.served, Echo.answered, Echo.auth = 0.0, 0, 0, 0, []
     # a BusyHTTPServer, as a real upstream doesn't print when its client hangs up: an answer written after the relay
     # timed out and closed the connection fails (on Windows always, WinError 10053) and is counted, not printed
     srv = BusyHTTPServer(("127.0.0.1", 0), Echo)
@@ -88,6 +92,27 @@ def test_an_upstream_that_drops_connections_is_reconnected_transparently(upstrea
         assert all(_client(relay.url, 30, "drop"))
     finally:
         relay.stop()
+
+
+@pytest.mark.parametrize(
+    "userinfo, cred",
+    [("alice:pw@", b"alice:pw"), ("alice@", b"alice:"), (":pw@", b":pw"), ("", None)],
+)
+def test_a_user_name_or_a_password_goes_upstream_as_basic_auth(upstream, userinfo, cred):
+    """The same rule as the doctor's (redact.upstream): a password with no user name is sent too."""
+    relay = UpstreamRelay(upstream.replace("http://", f"http://{userinfo}"))
+    try:
+        assert all(_client(relay.url, 1, "auth"))
+    finally:
+        relay.stop()
+    assert Echo.auth == [f"Basic {base64.b64encode(cred).decode()}" if cred else None]
+
+
+def test_a_url_that_cant_be_cut_safely_is_refused_without_any_part_of_it():
+    with pytest.raises(ValueError) as e:
+        UpstreamRelay("https://bob:QZ/xk1234@h.example/rpc")  # '/' in the password
+    assert str(e.value).startswith("<unparseable fork RPC URL>: percent-encode")
+    assert not any(p in str(e.value) for p in ("QZ", "xk1234", "bob", "h.example"))
 
 
 def test_large_responses_pass_whole(upstream):
