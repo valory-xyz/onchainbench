@@ -309,7 +309,7 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
         from onchainbench import isolation
 
         if self.key is not None:
-            self.key.close()
+            self.key.close(self.stats)
         src = self.stats.extra.get("session")
         if self.dest is not None and src:
             try:

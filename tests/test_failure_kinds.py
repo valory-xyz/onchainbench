@@ -790,7 +790,9 @@ def test_a_killed_claude_code_turn_keeps_its_stream_calls_and_usage(tmp_path, mo
 
 def test_killed_codex_and_hermes_turns_count_what_they_streamed(tmp_path, monkeypatch):
     t = _fake_t(tmp_path)
-    monkeypatch.setattr(A, "TrialKey", lambda t: types.SimpleNamespace(mode="between-turns", env=dict, close=dict))
+    monkeypatch.setattr(
+        A, "TrialKey", lambda t: types.SimpleNamespace(mode="between-turns", env=dict, close=lambda stats=None: None)
+    )
     codex = A.CodexSession(t, "openrouter/x/y")
     item = {"id": "c1", "type": "command_execution", "command": "ls"}
     _killed(monkeypatch, json.dumps({"type": "item.started", "item": item}))
@@ -807,7 +809,9 @@ def test_killed_codex_and_hermes_turns_count_what_they_streamed(tmp_path, monkey
 
 def test_a_killed_openclaw_turn_is_recorded_from_its_export(tmp_path, monkeypatch):
     t = _fake_t(tmp_path)
-    key = types.SimpleNamespace(mode="between-turns", env=lambda: {"OPENROUTER_API_KEY": ""}, close=dict)
+    key = types.SimpleNamespace(
+        mode="between-turns", env=lambda: {"OPENROUTER_API_KEY": ""}, close=lambda stats=None: None
+    )
     monkeypatch.setattr(A, "TrialKey", lambda t: key)
     monkeypatch.setattr(A, "openclaw_config", lambda *a, **k: {})
     monkeypatch.setattr("onchainbench.raw_key.broker_for", lambda t: ("u", "t"))
