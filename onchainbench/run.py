@@ -1233,8 +1233,15 @@ def _main(argv=None) -> int:
         help="no run: delete every run's leftover per-trial OpenRouter keys (pe2-*) and trial dirs; only when no "
         "other run is going on, since it takes their live ones too",
     )
+    ap.add_argument(
+        "--doctor", action="store_true", help="no run: check this machine's setup for the --arms, with a fix for each"
+    )
     a = ap.parse_args(argv)
     load_env_file()
+    if a.doctor:
+        from onchainbench import doctor
+
+        return doctor.main(a.arms.split(","), a.connect_impl, a.workers, a.no_judges)
     if a.sweep_leftovers:
         return sweep_leftovers()
     if why := connect_impl.refusal(a.connect_impl):

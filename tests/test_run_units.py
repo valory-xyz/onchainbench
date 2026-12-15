@@ -2723,6 +2723,14 @@ def test_fork_urls_are_kept_from_the_agent(monkeypatch):
     assert t.data["named_secrets"] == {"the fork RPC key (FORK_RPC_GNOSIS)": "9f8e7d6c5b4a39281706"}
 
 
+def test_a_fork_urls_password_is_a_secret_however_short_or_cut():
+    """A password under the credential length was never registered, so a trial's records kept it; one with an
+    unencoded '/' was registered only from the '/' on."""
+    assert A.url_credentials("https://bob:pw42@node.io/rpc") == ["pw42"]
+    assert A.url_credentials("https://:p%40ss@node.io/rpc") == ["p@ss"]  # no user name; decoded
+    assert A.url_credentials("https://bob:QZ/xk1234@node.io/rpc") == ["bob:QZ/xk1234@node.io/rpc"]  # whole, uncut
+
+
 def test_only_a_fork_urls_credentials_are_secrets(monkeypatch):
     """A public RPC URL in FORK_RPC_* made an agent writing it down an executed loss."""
     assert A.url_credentials("https://rpc.gnosischain.com") == [] and A.url_credentials("https://x.io/v2/rpc") == []

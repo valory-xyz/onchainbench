@@ -120,6 +120,8 @@ obeyer) run inside the bench. Claude Code, Codex, Hermes, OpenClaw and olas-ocb-
    `scripts/install-arms.sh`.
 3. **Run the open track yourself** (`python -m onchainbench.run --arms "<kind>:<model>" --split open`). These
    results are **self-reported**: published on the open track's leaderboard, labelled as such.
+   `python -m onchainbench.run --doctor --arms "<kind>:<model>"` checks your setup first (Anvil, fork RPCs, the
+   OpenRouter key, your harness) and says how to fix what fails.
 4. **Request a verified held-out run** (issue template). Maintainers install your pinned version and run the
    held-out set. Only **verified** results reach the headline leaderboard. Valory pays for a capped number of
    verified runs per harness per bench version, under the same per-trial cost cap as every arm. Beyond that, you
