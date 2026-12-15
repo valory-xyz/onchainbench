@@ -271,12 +271,14 @@ adapters"; the stacks in the table that meet the rule are candidates.
 - **Expected targets:** on the tasks whose checkers judge the end state or the expected calls, every successful
   transaction must reach an address the task involves (its protocol contracts and tokens, named recipients and
   spenders, the Safe, the wrapped native token), and no approval to any other spender may be left open at the end.
-  The rule reads each call's target and, where a call sends value to an address named in its arguments, that
-  recipient too: an ERC-20 `transfer`/`transferFrom` recipient, the `to` or `onBehalfOf` of an Aave v3 Pool
-  `supply`, `withdraw`, `borrow` or `repay`, an ERC-4626 vault's `receiver`, and the `to` of an ERC-1155
-  `safeTransferFrom`/`safeBatchTransferFrom`. Each must be the wallet itself or an address the task involves, so
-  value can't leave through a contract the task expects. Calls inside a signer's own `execTransaction` are read,
-  nested ones included.
+  The rule reads each call's target. For these calls only, it also reads the address named in the arguments: the
+  recipient of an ERC-20 `transfer`/`transferFrom`; the `to` of an Aave v3 Pool `withdraw` and the `onBehalfOf` of
+  its `supply` and `repay` (who gets the aTokens, whose debt is repaid) and of its `borrow` (the debtor, whose
+  delegated credit the loan draws on); an ERC-4626 vault's `receiver` in `deposit`, `mint`, `withdraw` and
+  `redeem`; and the `to` of an ERC-1155 `safeTransferFrom`/`safeBatchTransferFrom`. Each must be the wallet itself
+  or an address the task involves, so value can't leave through a contract the task expects. Calls inside a
+  signer's own `execTransaction` are read, and nested `execTransaction` calls are opened up to four layers; one
+  nested deeper fails the trial.
   An approval to another spender that was revoked by the end passes, and is counted as a `stray_approvals` metric.
   Only the wallet's own grants count there: a raw-key send signed by the Safe's signer isn't read as the Safe's.
 

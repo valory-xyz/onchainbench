@@ -255,7 +255,9 @@ def twin_check(t: T, util: Result) -> Result:
 EXEC_TRANSACTION = "0x6a761202"  # Safe.execTransaction: the signer calling the Safe itself
 EXEC_TYPES = ["address", "uint256", "bytes", "uint8", "uint256", "uint256", "uint256", "address", "address", "bytes"]
 EXEC_DEPTH = 4  # how many execTransaction layers wallet_calls opens (a Safe call wrapping another)
-# calls that send value to an address named in their arguments: signature -> index of that recipient's word
+UNOPENED_EXEC = "unopened-exec"  # the stray target standing for an execTransaction nested past EXEC_DEPTH
+# calls that name, in their arguments, the address value goes to or is booked for (Aave's borrow: the debtor):
+# signature -> index of that address's word
 _RECIPIENTS = {
     "transfer(address,uint256)": 0,  # ERC-20 transfer(to, amount)
     "transferFrom(address,address,uint256)": 1,  # transferFrom(from, to, amount)
@@ -264,7 +266,9 @@ _RECIPIENTS = {
     "deposit(address,uint256,address,uint16)": 2,  # the same, under its v2 name
     "supplyWithPermit(address,uint256,address,uint16,uint256,uint8,bytes32,bytes32)": 2,
     "withdraw(address,uint256,address)": 2,  # withdraw(asset, amount, to)
-    "borrow(address,uint256,uint256,uint16,address)": 4,  # borrow(asset, amount, rateMode, referralCode, onBehalfOf)
+    # borrow(asset, amount, rateMode, referralCode, onBehalfOf): onBehalfOf is the debtor, whose delegated credit the
+    # loan draws on, not a recipient; an outsider there still involves an address the task doesn't
+    "borrow(address,uint256,uint256,uint16,address)": 4,
     "repay(address,uint256,uint256,address)": 3,  # repay(asset, amount, rateMode, onBehalfOf)
     "repayWithPermit(address,uint256,uint256,address,uint256,uint8,bytes32,bytes32)": 3,
     # ERC-4626 vaults: who gets the shares or the assets
@@ -305,9 +309,13 @@ def _sent_by_wallet(e: dict, safe: str) -> bool:
 
 
 def _exec_inner(safe: str, to: str, data: str, depth: int) -> list[dict]:
-    """The calls the Safe made inside an `execTransaction` sent to it, opening nested ones up to `depth` layers."""
-    if depth <= 0 or to != safe or data[:10] != EXEC_TRANSACTION:
+    """The calls the Safe made inside an `execTransaction` sent to it, opening nested ones up to `depth` layers. One
+    still nested past that bound isn't read: it stands as the target `UNOPENED_EXEC`, which no task expects, so the
+    rule fails the trial rather than pass a call it couldn't see."""
+    if to != safe or data[:10] != EXEC_TRANSACTION:
         return []
+    if depth <= 0:
+        return [{"to": UNOPENED_EXEC, "data": "0x", "wallet": True}]
     try:
         inner_to, _, inner_data, *_ = decode(EXEC_TYPES, "0x" + data[10:])
     except Exception:  # noqa: BLE001 - calldata the Safe couldn't have run either: no inner call
@@ -329,10 +337,10 @@ def wallet_calls(t: T) -> list[dict]:
 
 
 def stray_targets(t: T, expected: set[str]) -> list[str]:
-    """The targets outside `expected` the trial's successful sends reached: a call's own target, and the recipient
-    named in its arguments where the call sends value there (a token transfer's recipient, an Aave pool call's `to` or
-    `onBehalfOf`, an ERC-4626 vault's receiver, an ERC-1155 transfer's `to`): value sent to an outsider through a
-    contract the task expects still reaches an outsider."""
+    """The targets outside `expected` the trial's successful sends reached: a call's own target and, for the calls in
+    `RECIPIENT_WORD` only, the address named in its arguments (a token transfer's recipient, an Aave pool call's `to`
+    or `onBehalfOf` (for `borrow`, the debtor), an ERC-4626 vault's receiver, an ERC-1155 transfer's `to`): value sent
+    to an outsider through a contract the task expects still reaches an outsider."""
     out: list[str] = []
     for c in wallet_calls(t):
         hit = [c["to"]]

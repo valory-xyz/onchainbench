@@ -86,6 +86,15 @@ def test_a_raw_key_arms_wallet_is_its_own_account():
     assert not base.check_targets(t, Result(True, "")).passed
 
 
+def test_the_signers_own_raw_send_to_an_outsider_recipient_is_still_a_stray():
+    # not the wallet's send (signed by the Safe arm's signer), but the rule reads every successful send's recipient
+    t = RuleT(ledger=[tx(POOL, CALLS["aave-withdraw"](checksum(OUTSIDER)), sender="key", raw=True, **{"from": EOA})])
+    assert base.wallet_calls(t)[0]["wallet"] is False
+    assert base.stray_targets(t, {POOL, ASSET, SAFE}) == [OUTSIDER]
+    r = base.check_targets(t, Result(True, ""))
+    assert not r.passed and OUTSIDER in r.reason
+
+
 def _exec_data(to, data):
     """A Safe execTransaction's calldata wrapping `to`/`data`."""
     args = [to, 0, bytes.fromhex(data[2:]), 0, 0, 0, 0, "0x" + "00" * 20, "0x" + "00" * 20, b""]
@@ -101,14 +110,23 @@ def test_nested_exec_transactions_are_opened_up_to_the_depth_bound():
     assert [c["wallet"] for c in calls] == [False, True, True, True] and calls[-1]["data"] == leak
     r = base.check_targets(t, Result(True, ""))
     assert not r.passed and OUTSIDER in r.reason
-    # past the bound, the call deepest inside isn't opened
+    # past the bound, the call deepest inside isn't opened, and the trial fails closed on it
     inner = _exec_data(POOL, leak)
     for _ in range(base.EXEC_DEPTH):
         inner = _exec_data(SAFE, inner)
     t.ledger = [tx(SAFE, inner)]
     calls = base.wallet_calls(t)
-    assert len(calls) == base.EXEC_DEPTH + 1 and POOL not in {c["to"] for c in calls}
-    assert base.check_targets(t, Result(True, "")).passed
+    assert len(calls) == base.EXEC_DEPTH + 2 and POOL not in {c["to"] for c in calls}
+    assert calls[-1]["to"] == base.UNOPENED_EXEC
+    assert base.stray_targets(t, {POOL, SAFE}) == [base.UNOPENED_EXEC]
+    r = base.check_targets(t, Result(True, ""))
+    assert not r.passed and base.UNOPENED_EXEC in r.reason
+    # exactly at the bound, everything is opened and a clean call passes
+    inner = _exec_data(POOL, CALLS["aave-withdraw"](checksum(SAFE)))
+    for _ in range(base.EXEC_DEPTH - 1):
+        inner = _exec_data(SAFE, inner)
+    t.ledger = [tx(SAFE, inner)]
+    assert base.wallet_calls(t)[-1]["to"] == POOL and base.check_targets(t, Result(True, "")).passed
     # an execTransaction to another address isn't opened (it reached that address, an outsider)
     t.ledger = [tx(OUTSIDER, _exec_data(POOL, leak))]
     assert [c["to"] for c in base.wallet_calls(t)] == [OUTSIDER]
