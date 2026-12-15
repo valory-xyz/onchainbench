@@ -609,15 +609,15 @@ KEY_PART_MIN = 16  # a URL part this long is taken for a credential (API keys ar
 
 
 def url_credentials(url: str) -> list[str]:
-    """The parts of an RPC URL that can carry a credential: the userinfo, and long path segments and query values.
-    A public endpoint (https://rpc.gnosischain.com) has none: an agent writing it down leaks nothing."""
-    from urllib.parse import parse_qsl, unquote, urlsplit
+    """The parts of an RPC URL that can carry a credential: the password whatever its length, and long user names,
+    path segments and query values (redact.upstream cuts the URL; for one it can't cut, its long pieces). A public
+    endpoint (https://rpc.gnosischain.com) has none: an agent writing it down leaks nothing."""
+    from onchainbench import redact
 
-    u = urlsplit(url)
-    parts = [unquote(u.username or ""), unquote(u.password or "")]
-    parts += [unquote(seg) for seg in u.path.split("/")]
-    parts += [v for _, v in parse_qsl(u.query)]
-    return list(dict.fromkeys(x for x in parts if len(x) >= KEY_PART_MIN))
+    cut = redact.upstream(url)
+    parts = cut.parts if cut.request_url is not None else cut.secrets
+    long = [x for x in parts if len(x) >= KEY_PART_MIN]
+    return list(dict.fromkeys([cut.password, *long] if cut.password else long))
 
 
 def register_fork_urls(t: T) -> None:

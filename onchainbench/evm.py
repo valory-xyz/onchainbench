@@ -539,18 +539,19 @@ class UpstreamRelay:
         """`port`: the chain's fixed port (see shared_relay), or 0 for a free one; a fixed port another process holds
         gives a free one too (`fixed` says which). Never shared between servers: no SO_REUSEPORT, whose load
         balancing would hand one fork's connections to another's relay, reset when that one stops."""
-        import base64
         import http.client
         from http.server import BaseHTTPRequestHandler
 
+        from onchainbench import redact
+
         relay, self.refused, self.forwarded, self.upstream = self, [], 0, upstream
-        u = urllib.parse.urlsplit(upstream)
+        cut = redact.upstream(upstream)  # https://user:pass@host: the credentials go in a header, as Anvil sends them
+        if cut.request_url is None:  # never a part of it in the error: it may be a password's
+            raise ValueError(f"{cut.host}: {redact.UNPARSEABLE_FIX}")
+        u = urllib.parse.urlsplit(cut.request_url)
         conn = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
-        auth = {}
-        if u.username:  # https://user:pass@host: the credentials go in a header, as Anvil would send them
-            cred = f"{urllib.parse.unquote(u.username)}:{urllib.parse.unquote(u.password or '')}"
-            auth = {"Authorization": "Basic " + base64.b64encode(cred.encode()).decode()}
+        auth = cut.auth
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -771,7 +772,9 @@ class Fork:
         with isolation.harness():  # the harness's, even if started inside an agent's turn: never the agent's uid
             self.proc = start_anvil(cmd, self._log)
         self.port, self.url, self.rpc = 0, "", None
-        host = urllib.parse.urlsplit(fork_url).hostname  # not the URL: a paid node's has its key
+        from onchainbench import redact
+
+        host = redact.upstream(fork_url).host  # not the URL: a paid node's has its key (and maybe a password)
         try:
             self.accounts = self._await_start(time.time() + START_SECONDS)
         except RuntimeError as e:
