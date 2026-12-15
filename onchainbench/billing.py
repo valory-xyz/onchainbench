@@ -170,5 +170,7 @@ def apportion(records: list[dict], shards: list[dict], end: float | None, cap: d
             r["cost_estimate_usd"] = r.get("cost_usd") or 0.0
             r["cost_usd"] = share + float(r.get("user_sim_cost_usd") or 0.0)
             r["cost_source"] = SOURCE
+        for r in rs:  # the arm's total is billed: a killed turn's unpriced calls are in it
+            r.pop("cost_unknown", None)
         rep |= {"status": "apportioned", "weight": "tokens" if weigh_tokens else "estimate", "trials": len(todo)}
     return out

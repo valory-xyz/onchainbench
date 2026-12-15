@@ -204,7 +204,8 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
                 check=False,
             )
         except subprocess.TimeoutExpired as e:
-            self._killed(text, self._partial(e))
+            with self.killed_turn():  # the session file gives the calls; the usage was in the JSON a killed turn lacks
+                self._killed(text, self._partial(e))
             return F.timed_out(A.PAST_WALL_CLOCK)
         finally:
             self._broker_token()
@@ -303,6 +304,10 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
     def crash_and_resume(self) -> None:
         """Nothing runs between turns: the next turn is a new process resuming the saved session."""
         self.stats.extra["resumes"] = self.stats.extra.get("resumes", 0) + 1
+
+    def _priced(self) -> float:
+        """The mech arm's model spend is priced in the bench's process (`backend_spent`), not in cost_usd."""
+        return self.stats.cost_usd + self.backend_spent[0]
 
     def close(self) -> Stats:
         """The session files go where the run keeps them (copied as the agent reads them), the key is deleted."""

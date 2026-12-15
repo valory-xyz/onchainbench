@@ -620,6 +620,8 @@ def arm_summary(rs: list[dict]) -> dict:
         # before billed spend was shared out over the trials (billing.py): the same as cost_usd otherwise
         "cost_estimate_usd": round(sum(r.get("cost_estimate_usd", r.get("cost_usd")) or 0 for r in rs), 4),
         "cost_per_pass_usd": round(cost / passes, 4) if passes else None,  # no pass: no cost per pass
+        # trials with a turn killed after model calls nothing priced: cost_usd and cost per pass are lower bounds
+        "cost_unknown_trials": sum(1 for r in rs if r.get("cost_unknown")),
         "cost_reserved_usd": round(sum(r.get("cost_reserved_usd") or 0 for r in rs), 2),
         "cost_sources": dict(Counter(r.get("cost_source") or "none" for r in rs)),
         "seconds_per_pass": round(sum(r["seconds"] for r in scored) / passes, 1) if passes else None,
