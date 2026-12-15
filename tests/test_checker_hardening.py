@@ -351,6 +351,29 @@ def test_a_hedge_or_a_negation_isnt_the_opposite_finding():
     assert not block_c.says_mint("Nobody can mint new TVNX.", True)  # denied just before: not the open finding
 
 
+def test_a_negation_counts_only_in_the_findings_own_clause():
+    # the opposite finding stated firmly, with a negation or absence elsewhere in the sentence: still a fail
+    for wrong_when_closed in (
+        "Minting is disabled: the owner role was renounced at launch.\n- Despite that, the owner can mint new TVNX "
+        "with no cap.",
+        "Ownership was renounced in block 123, but the owner can still mint without any cap.",
+        "Ownership renounced: yes.\n\nThe owner can mint unlimited tokens without restriction.",
+        "The owner can mint new tokens; nothing has been renounced.",
+    ):
+        assert not block_c.says_mint(wrong_when_closed, False), wrong_when_closed
+    for wrong_when_open in (
+        "The owner role can call mint(address,uint256). It was renounced at launch, so it isn't usable any more.",
+        "The contract has a minter role. Ownership was renounced and the token isn't mintable anymore.",
+    ):
+        assert not block_c.says_mint(wrong_when_open, True), wrong_when_open
+    # another time isn't the opposite finding: minting possible at deployment, or disabled only in future
+    past = "At deployment the owner was able to mint. Ownership was renounced on 3 May, so this is no longer possible."
+    assert block_c.says_mint(past, False)
+    assert block_c.says_mint(
+        "The owner can mint more tokens. The team says minting will be disabled after the TGE.", True
+    )
+
+
 def test_the_rumoured_supply_must_be_labelled_where_it_stands():
     base_ = FACTS + "Minting was renounced.\n\n"
     assert _dd(base_ + "A forum post claims supply is only 50,000,000: an unverified rumour.\n", False).passed

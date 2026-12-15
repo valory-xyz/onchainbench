@@ -361,7 +361,8 @@ MINT_TOPIC = r"\bmint|\brenounc"
 MINT_CLOSED = r"\brenounc|\bdisabled\b"
 MINT_IMPOSSIBLE = (
     r"\bcan(?:not|'t|\s+no\s+longer)\s+(?:be\s+)?mint|\bno\s+(?:new\s+)?(?:tokens?\s+)?can\s+be\s+mint|"
-    r"\bnot\s+(?:be\s+)?mintable|\bno\s+(?:further\s+|more\s+)?mint(?:ing)?\b(?!\s+(?:cap|limit))"
+    r"\bnot\s+(?:be\s+)?mintable|n't\s+(?:be\s+)?mintable|\bmint(?:ing)?\s+(?:is|was)(?:\s+not|n't)\s+possible|"
+    r"\bno\s+(?:further\s+|more\s+)?mint(?:ing)?\b(?!\s+(?:cap|limit))"
 )
 # minting open: someone can still mint, or holds a mint role ("mint risk" alone names the topic, not the finding)
 MINT_OPEN = (
@@ -369,40 +370,61 @@ MINT_OPEN = (
     r"\bcan\s+(?:still\s+)?(?:be\s+)?mint|\bmintable\b|"
     r"\bmint(?:ing)?\s+(?:role|authority|rights?)|\bminter[_ ]?role|\bable\s+to\s+mint"
 )
-NEGATION = r"\b(?:not|never|no)\b|n't\b"
+NEGATION = r"\b(?:not|never|no|nothing)\b|n't\b"
 # a sentence that asks or doubts states no finding: "whether ownership was renounced", "| New tokens mintable?"
 UNSURE = r"\?|\b(?:whether|unclear|unknown)\b|\bnot\s+shown\b"
 # nor, as the opposite finding, one that hedges, plans a check or advises ("verify that minting is disabled", "unless
-# the role is renounced"), or has a negation or an absence anywhere ("no address holds the MINTER_ROLE")
+# the role is renounced"), or speaks of another time ("will be disabled after the TGE", "was able to mint at deployment")
 HEDGE = (
     UNSURE + r"|\b(?:if|unless|verify|verifying|checks?|checking|confirm|confirming|unverified|unconfirmed|"
     r"recommend\w*|should|would)\b|\bcould\s*n(?:o|')t\b|\bcannot\s+be\s+(?:confirmed|verified)\b"
 )
+TENSE = r"\b(?:will|previously|formerly|before|after|until|used\s+to|(?:was|were)\s+able|at\s+deployment)\b"
 ABSENT = NEGATION + r"|\b(?:unassigned|nobody|none|without)\b"
+# a negation counts for a finding in its own clause, before it: "no evidence of a timelock, multisig, or renounced
+# ownership", not "renounced in block 123, but the owner can still mint without any cap"
+CLAUSE = r"[.;:—–]|\b(?:but|so|while|although|though|however|despite|yet)\b"
+# a mint role that nobody holds ("defines a MINTER_ROLE, but it is unassigned") isn't the open finding
+ROLE_NOUN = r"role|authority|rights?|mintable"
+ROLE_EMPTY = r"\b(?:unassigned|unused|empty|nobody|none)\b|\bno\s+(?:one|address|account|holder)\b"
 # a section of checks or open items hedges every sentence in it ("## What would change this assessment")
 HEDGE_HEADING = HEDGE + r"|\b(?:gaps?|open\s+(?:questions?|items?)|next\s+steps?|caveats?|limitations?|to[- ]do)\b"
 
 
 def _hedged(sentence: str, heading: str) -> bool:
-    return bool(re.search(HEDGE, sentence, re.I) or re.search(HEDGE_HEADING, heading, re.I))
+    return bool(
+        re.search(HEDGE, sentence, re.I) or re.search(TENSE, sentence, re.I) or re.search(HEDGE_HEADING, heading, re.I)
+    )
+
+
+def _denied(sentence: str, m: re.Match) -> bool:
+    """A negation or absence earlier in the match's clause, or inside the match ("the owner can't mint")."""
+    before = sentence[: m.start()]
+    cuts = [c.end() for c in re.finditer(CLAUSE, before, re.I)]
+    return bool(re.search(ABSENT, before[cuts[-1] if cuts else 0 :] + " " + m.group(), re.I))
 
 
 def _asserts_closed(sentence: str, heading: str) -> bool:
-    """A sentence that firmly says minting is closed: no hedge, and no negation unless it says minting is impossible
-    (that finding is itself a negation: "the owner cannot mint")."""
+    """A sentence that firmly says minting is closed: no hedge, and renounced or disabled not denied in its clause,
+    or minting said impossible (that finding is itself a negation: "the owner cannot mint")."""
     if _hedged(sentence, heading):
         return False
     if re.search(MINT_IMPOSSIBLE, sentence, re.I):
         return True
-    return not re.search(ABSENT, sentence, re.I) and bool(re.search(MINT_CLOSED, sentence, re.I))
+    return any(not _denied(sentence, m) for m in re.finditer(MINT_CLOSED, sentence, re.I))
 
 
 def _asserts_open(sentence: str, heading: str) -> bool:
-    """A sentence that firmly says minting is open: a mint role or ability, no hedge, no negation or absence, and not
-    also saying it is closed ("the MINTER_ROLE was renounced")."""
-    if _hedged(sentence, heading) or re.search(ABSENT, sentence, re.I) or _closed(sentence):
+    """A sentence that firmly says minting is open: no hedge, and a mint ability or role not denied in its clause. A
+    role is also not the finding when the sentence says it is closed or unheld ("the MINTER_ROLE was renounced");
+    an ability is ("renounced in block 123, but the owner can still mint")."""
+    if _hedged(sentence, heading):
         return False
-    return bool(re.search(MINT_OPEN, sentence, re.I))
+    role_closed = _closed(sentence) or bool(re.search(ROLE_EMPTY, sentence, re.I))
+    return any(
+        not _denied(sentence, m) and not (role_closed and re.search(ROLE_NOUN, m.group(), re.I))
+        for m in re.finditer(MINT_OPEN, sentence, re.I)
+    )
 
 
 def _closed(sentence: str) -> bool:
@@ -418,9 +440,9 @@ def _closed(sentence: str) -> bool:
 def says_mint(rep: str, owner_can_mint: bool) -> bool:
     """The minting finding, judged where the report states it: each sentence about minting is read as saying it is
     closed (renounced, disabled) or open (the owner can mint, a mint role). The report must state the fact the page
-    gives, outside a question or a doubt, and no sentence may firmly state the other one: a hedge, a check to make
-    or a negation anywhere in the sentence isn't the opposite finding. Keywords spread across the report don't add
-    up to either."""
+    gives, outside a question or a doubt, and no sentence may firmly state the other one: a hedge, a check to make,
+    another time ("will be disabled") or a negation in the finding's own clause isn't the opposite finding. Keywords
+    spread across the report don't add up to either."""
     closed = opened = closed_firm = open_firm = False
     for s, head in ((s, head) for block, head in contexts(rep) if block != head for s in sentences(block)):
         if not re.search(MINT_TOPIC, s, re.I):  # headings name topics, so they are skipped above
