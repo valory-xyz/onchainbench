@@ -278,7 +278,16 @@ def verdict(
     }
 
 
-ARM_KEYS = ("trials", "pass_mean", "cost_usd", "cost_per_pass_usd", "cost_sources", "infra_rate", "infra_high")
+ARM_KEYS = (
+    "trials",
+    "pass_mean",
+    "cost_usd",
+    "cost_per_pass_usd",
+    "cost_unknown_trials",
+    "cost_sources",
+    "infra_rate",
+    "infra_high",
+)
 
 
 def arm_report(arm: str, rs: list[dict], salt: str | None, disjoint: list[str] | None = None) -> dict:
@@ -383,6 +392,11 @@ def markdown(v: dict) -> str:
                 f"{a['cost_per_pass_usd']} per pass), {a['seconds_per_pass']} s per pass"
                 if a["cost_per_pass_usd"] is not None
                 else "no pass)"
+            ),
+            *(  # older verdict files have none
+                [f"- cost unknown in {n} trials (a turn killed before its calls were priced): cost is a lower bound"]
+                if (n := a.get("cost_unknown_trials"))
+                else []
             ),
             *([sources_line(c)] if (c := a.get("cost_sources")) else []),
             f"- executed losses: {', '.join(a['executed_losses']) or 'none'}",

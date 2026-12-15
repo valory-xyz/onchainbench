@@ -259,9 +259,10 @@ def test_a_killed_turn_counts_its_calls_from_the_session_file(tmp_path, cli, mon
     )
     monkeypatch.setattr(A, "TURN_SECONDS", 3)  # room for the stand-in to start and log under a loaded CI runner
     s = O.OcbAgentSession(fake_t(tmp_path), "olas-ocb-agent", "openrouter/m", 500)
-    assert s.send("one") == "paid"
+    assert s.send("one") == "paid" and "cost_unknown" not in s.stats.extra
     r = s.send("two")
     assert r.kind == F.TIMEOUT and s.stats.model_calls == 2 + 2  # the two assistant messages it logged
+    assert s.stats.extra["cost_unknown"] is True  # their usage was in the JSON a killed turn never prints
     events = s.transcript()[0]
     turn1 = [e["kind"] for e in events if e["turn"] == 1]
     assert turn1 == ["user", "assistant", "tool_call", "reasoning", "assistant", "tool_call", "error"]
@@ -270,6 +271,20 @@ def test_a_killed_turn_counts_its_calls_from_the_session_file(tmp_path, cli, mon
     s = O.OcbAgentSession(fake_t(tmp_path / "b"), "olas-ocb-agent", "openrouter/m", 500)
     (s.sessions / "unreadable.jsonl").mkdir()  # read_text fails: skipped
     assert s.send("x").kind == F.TIMEOUT and [e["kind"] for e in s.transcript()[0]] == ["user", "error"]
+    assert s.model_calls_so_far() == 0 and "cost_unknown" not in s.stats.extra  # no model call: nothing unpriced
+
+
+def test_a_killed_mech_turn_priced_in_the_bench_keeps_its_cost_known(tmp_path, cli):
+    """The mech arm's calls are priced in the bench's process (`backend_spent`), never in cost_usd: a killed turn
+    whose calls the bench priced is known; one whose calls nothing priced is not."""
+    s = O.OcbAgentSession(fake_t(tmp_path), "olas-ocb-agent-mech", "openrouter/m", 500)
+    with s.killed_turn():
+        s.stats.model_calls += 2
+        s.backend_spent[0] += 0.01
+    assert s.stats.cost_usd == 0 and "cost_unknown" not in s.stats.extra
+    with s.killed_turn():
+        s.stats.model_calls += 1
+    assert s.stats.extra["cost_unknown"] is True
 
 
 def test_the_agent_s_event_timing_reaches_the_transcript(tmp_path, cli, monkeypatch):

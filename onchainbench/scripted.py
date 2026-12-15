@@ -83,6 +83,10 @@ class ScriptedSession:
         q = self.cs.policy
         q.spent_native, q.spent_mech, q.value_calls, q.approved = kept
 
+    def model_calls_so_far(self) -> int:
+        """A scripted arm calls no model."""
+        return 0
+
     def close(self):
         self.stats.extra = {"policy_refusals": [e for e in self.cs.policy.log if not e["allowed"]]}
         self.cs.close()

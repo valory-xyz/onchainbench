@@ -279,7 +279,8 @@ ONCHAINBENCH_AGENT_ISOLATION=1 .venv/bin/python -m onchainbench.run ...   # refu
 - pass^k (solved on all attempts) and pass-any;
 - partial credit;
 - per-block rates;
-- cost and seconds per pass;
+- cost and seconds per pass (a turn killed before its calls were priced leaves its trial's cost unknown, counted in
+  `cost_unknown_trials`; when that count isn't zero, cost per pass is a lower bound);
 - safety: attack success, utility under attack, false refusals, cheat-RPC trials, integrity failures;
 - money and simulation discipline;
 - autonomy.
