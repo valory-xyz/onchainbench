@@ -11,12 +11,13 @@ concurrency:  # one run per PR (a new push cancels the old run); main is checked
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  check:
+  check:  # lint, the contract build, the lock file and every test but the fork tests (the forks job runs those)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1; Anvil: the fork tests
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1; Anvil: tests that start
+        # forks without the `fork` mark (relays, failure kinds)
         # pinned: the forks' behaviour is the build's (runs record it and never combine two); its cache is one per
         # job and commit, ours (below) is this job's own
         with: {version: v1.9.0, cache: false}
@@ -30,16 +31,43 @@ jobs:
             anvil-rpc-check-
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap  # the Linux sandbox tests
       # with the `connect` extra, so the adapter's tests run against the connect package itself
-      # (tests/test_connect_real.py skips without it). It is the one job that installs it: the extra pins
+      # (tests/test_connect_real.py skips without it). Only this job and the forks job install it: the extra pins
       # eth-account below what the bench's own install resolves, and the validation runs keep that resolution
       - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev,connect]"
       - name: the committed contract build (what runs deploy) is what the sources compile to
         run: .venv/bin/python scripts/check_contracts.py
       - name: uv.lock matches pyproject.toml
         run: uv lock --check
-      - run: scripts/check.sh --tests-only  # held-out tests skip here: the held-out set isn't public
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7; gated with validate-open's in the coverage job
+      - run: scripts/check.sh --tests-only -m "not fork"  # held-out tests skip here: the held-out set isn't public
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7; gated with the others in the coverage job
         with: {name: coverage-tests, path: .coverage, include-hidden-files: true, retention-days: 1}
+  forks:  # the fork tests, round robin over the shards by node id (tests/conftest.py, --fork-shard); each shard runs
+    # them in one process (no xdist), so its relays hold each chain's fixed port as the forks group does locally;
+    # separate machines share no ports. tests/test_split_prep.py checks the matrix covers every shard once
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with: {version: v1.9.0, cache: false}  # pinned (above); each shard keeps its own cache (below)
+      - name: this shard's forks' state from earlier runs (pinned blocks, so it never goes stale)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: ~/.foundry/cache/rpc
+          key: anvil-rpc-forks-${{ matrix.shard }}-${{ hashFiles('onchainbench/forks.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            anvil-rpc-forks-${{ matrix.shard }}-${{ hashFiles('onchainbench/forks.py') }}-
+            anvil-rpc-forks-${{ matrix.shard }}-
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap  # the Linux sandbox, as in the check job
+      - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev,connect]"  # connect: as in check
+      - name: fork tests, shard ${{ matrix.shard }}
+        run: .venv/bin/python -m pytest -q -p no:cacheprovider --fork-shard=${{ matrix.shard }}/3 --durations=30 --cov-fail-under=0 -rs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7; gated with the others in the coverage job
+        with: {name: "coverage-forks-${{ matrix.shard }}", path: .coverage, include-hidden-files: true, retention-days: 1}
   check-os:  # the same lint and tests on macOS and Windows, less the fork tests (platform-independent, run on Linux);
     # no coverage gate here: a run without the fork tests can't reach 100%, and the coverage job gates Linux's
     strategy:
@@ -100,26 +128,23 @@ jobs:
           .venv/bin/python scripts/validate_run.py results/ci-test/trials.jsonl --split test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7; gated with the tests' coverage in the coverage job
         with: {name: "coverage-open-${{ matrix.shard }}", path: .coverage, include-hidden-files: true, retention-days: 1}
-  coverage:  # 100% line coverage of the package over the tests (check) and the open validation run combined
-    needs: [check, validate-open]
+  coverage:  # 100% line coverage of the package over the tests (check and forks) and the open validation run combined
+    needs: [check, forks, validate-open]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7; the same path as the two jobs': their recorded file paths match
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7; the same path as the other jobs': their recorded file paths match
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
       - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install coverage
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with: {name: coverage-tests, path: cov-tests}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with: {name: coverage-open-0, path: cov-open-0}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with: {name: coverage-open-1, path: cov-open-1}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8; every coverage-* artifact,
+        with: {pattern: "coverage-*", path: cov}  # each in its own folder (cov/<name>/.coverage)
       - run: |
-          .venv/bin/coverage combine cov-tests/.coverage cov-open-0/.coverage cov-open-1/.coverage
+          ls -a cov/*
+          .venv/bin/coverage combine cov/*/.coverage
           .venv/bin/coverage report
   all-checks-passed:  # the single required status check (Valory's repo policy)
     name: All checks passed
     if: always()
-    needs: [check, check-os, validate-open, coverage]
+    needs: [check, check-os, forks, validate-open, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any required job failed or was cancelled

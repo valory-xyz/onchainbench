@@ -20,7 +20,8 @@ socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
 # pytest-xdist (scripts/check.sh: --dist loadgroup): each file runs on one worker (its module fixtures stay one), and
 # the files that start forks or their relays share one worker. A chain's relay binds the chain's fixed port, one per
 # process, and the fork cache needs that port: a second process gets a free port and no cache (cold, and
-# test_a_second_fork_of_the_same_block_starts_warm fails).
+# test_a_second_fork_of_the_same_block_starts_warm fails). CI runs the tests marked `fork` apart, in the forks job's
+# shards (--fork-shard below, one process each on its own machine), and the rest in its check job (-m "not fork").
 FORK_FILES = {
     "test_connect_real.py",
     "test_fork_cache.py",
@@ -34,6 +35,35 @@ FORK_FILES = {
 }
 
 
+pytest_plugins = ["pytester"]  # tests/test_split_prep.py runs the --fork-shard hook in a pytest of its own
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--fork-shard",
+        metavar="I/N",
+        help="run only the fork tests (marked `fork`), and of those only shard I of N (0 <= I < N): CI's forks job "
+        "spreads them over N machines, whose relays don't share ports. Without it, every test runs",
+    )
+
+
+def parse_fork_shard(value):
+    """`I/N` -> (I, N), with 0 <= I < N."""
+    try:
+        i, n = (int(part) for part in value.split("/"))
+    except ValueError:
+        raise pytest.UsageError(f"--fork-shard wants I/N, got {value!r}") from None
+    if not 0 <= i < n:
+        raise pytest.UsageError(f"--fork-shard {value}: needs 0 <= I < N")
+    return i, n
+
+
+def in_fork_shard(nodeids, i, n):
+    """The fork tests of shard i of n: round robin over the sorted node ids, so a file's tests (and its slow ones)
+    spread over every shard, and the shards partition the fork tests whatever order they're collected in."""
+    return set(sorted(nodeids)[i::n])
+
+
 @pytest.hookimpl(tryfirst=True)  # before xdist's own hook reads the marks into each test's group (`@forks`): it was
 # registered later, so without this it ran first, saw no mark, and spread the fork files over every worker, whose
 # relays then raced for each chain's port (a fork of the loser started cold)
@@ -41,6 +71,11 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         name = item.path.name
         item.add_marker(pytest.mark.xdist_group("forks" if name in FORK_FILES else name))
+    shard = config.getoption("--fork-shard")
+    if shard:  # one process per shard (no xdist): its relays hold each chain's port, as the forks group does
+        keep = in_fork_shard([it.nodeid for it in items if it.get_closest_marker("fork")], *parse_fork_shard(shard))
+        config.hook.pytest_deselected(items=[it for it in items if it.nodeid not in keep])
+        items[:] = [it for it in items if it.nodeid in keep]
 
 
 from onchainbench.mock_connect.server import MockConnect, MockState  # noqa: E402

@@ -206,6 +206,63 @@ def test_validate_open_shards_cover_every_open_block_once():
     assert set(blocks) == {t.block for t in T.all_tasks() if t.split == "open"}
 
 
+def test_fork_shards_partition_the_fork_tests_whatever_the_order():
+    from tests.conftest import in_fork_shard
+
+    ids = [f"tests/test_{f}.py::test_{k}" for f in "abc" for k in range(7)]
+    for n in range(1, 5):
+        shards = [in_fork_shard(ids, i, n) for i in range(n)]
+        assert set().union(*shards) == set(ids) and sum(map(len, shards)) == len(ids)
+        assert max(map(len, shards)) - min(map(len, shards)) <= 1  # round robin: even counts
+        assert shards == [in_fork_shard(list(reversed(ids)), i, n) for i in range(n)]
+    assert {i.split("::")[0] for i in in_fork_shard(ids, 0, 3)} == {f"tests/test_{f}.py" for f in "abc"}  # files spread
+
+
+def test_a_bad_fork_shard_is_a_usage_error():
+    from tests.conftest import parse_fork_shard
+
+    assert parse_fork_shard("2/3") == (2, 3)
+    for bad in ["3/3", "-1/3", "0/0", "1", "a/b", "1/2/3"]:
+        with pytest.raises(pytest.UsageError, match="--fork-shard"):
+            parse_fork_shard(bad)
+
+
+def test_the_fork_shard_option_runs_each_fork_test_in_one_shard_and_nothing_else(pytester):
+    """The hook itself: with --fork-shard, only the shard's fork tests run; the rest are deselected."""
+    pytester.makeconftest("from tests.conftest import pytest_addoption, pytest_collection_modifyitems  # noqa: F401")
+    pytester.makeini("[pytest]\nmarkers =\n    fork: a fork test\n")
+    body = "import pytest\n" + "".join(f"@pytest.mark.fork\ndef test_fork_{k}(): pass\n" for k in range(5))
+    pytester.makepyfile(test_a=body + "def test_plain(): pass\n", test_b=body + "def test_other(): pass\n")
+    forks = {f"test_{f}.py::test_fork_{k}" for f in "ab" for k in range(5)}
+
+    def ran(*args):
+        result = pytester.runpytest_inprocess("-p", "no:cacheprovider", "-p", "no:cov", *args)
+        return {r.nodeid for r in result.reprec.getreports("pytest_runtest_logreport") if r.when == "call"}
+
+    shards = [ran(f"--fork-shard={i}/3") for i in range(3)]
+    assert set().union(*shards) == forks and sum(map(len, shards)) == len(forks)
+    assert len(ran()) == len(forks) + 2  # no option: every test
+    assert pytester.runpytest_inprocess("-p", "no:cov", "--fork-shard=3/3").ret == pytest.ExitCode.USAGE_ERROR
+
+
+def test_the_fork_shards_in_ci_are_every_shard_once_and_gated():
+    """CI's forks job: its matrix lists shards 0..N-1 for the N its pytest call names; the check job leaves the fork
+    tests to it, and the coverage gate and the required check wait for it."""
+    import re
+
+    import yaml
+
+    wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github" / "workflows" / "check.yml").read_text())
+    forks = wf["jobs"]["forks"]
+    (run,) = [s["run"] for s in forks["steps"] if "--fork-shard" in s.get("run", "")]
+    n = int(re.search(r"--fork-shard=\$\{\{ matrix\.shard \}\}/(\d+)", run).group(1))
+    assert forks["strategy"]["matrix"]["shard"] == list(range(n)) and "-n " not in run
+    assert any('-m "not fork"' in s.get("run", "") for s in wf["jobs"]["check"]["steps"])
+    assert "forks" in wf["jobs"]["coverage"]["needs"] and "forks" in wf["jobs"]["all-checks-passed"]["needs"]
+    (download,) = [s for s in wf["jobs"]["coverage"]["steps"] if s.get("uses", "").startswith("actions/download")]
+    assert download["with"]["pattern"] == "coverage-*"
+
+
 def test_every_workflow_action_is_pinned_to_a_commit():
     """A tag can be moved to other code; a full commit SHA can't. The tag stays as a comment."""
     import re
