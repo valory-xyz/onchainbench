@@ -9,7 +9,7 @@ from test_checker_fixes import SAFE, USDC_E, WETH, WXDAI, FakeT, tx
 
 from onchainbench import stats
 from onchainbench.evm import RpcError, calldata, checksum
-from onchainbench.tasks import base, block_a, block_b, block_c, block_chains, block_d, block_e
+from onchainbench.tasks import base, block_a, block_b, block_c, block_chains, block_d, block_e, block_ops
 from onchainbench.tasks.base import Result, Task, approve, transfer
 
 E18 = 10**18
@@ -130,7 +130,9 @@ def test_an_approval_only_the_asset_diff_shows_still_counts():
     diff = {"approvals": [{"token": USDC_E, "spender": OUTSIDER, "amount": "all", "operator": True}]}
     t = RuleT(ledger=[tx(POOL, "0x1234", diff=diff)])  # a call that isn't a plain approve
     r = base.check_targets(t, Result(True, ""))
-    assert not r.passed and "is still open" in r.reason and r.metrics["stray_approvals"] == []
+    assert not r.passed and "is still open" in r.reason
+    # listed in the metric too, so the count agrees with the reason
+    assert r.metrics["stray_approvals"] == [{"token": USDC_E, "spender": OUTSIDER, "kind": "diff", "open": True}]
 
 
 def test_run_check_applies_the_rule_only_to_tasks_with_targets():
@@ -149,12 +151,24 @@ def test_run_check_applies_the_rule_only_to_tasks_with_targets():
 def test_the_tasks_under_the_rule_and_their_targets():
     ruled = {
         t.id
-        for m in (block_a, block_b, block_chains)
+        for m in (block_a, block_b, block_chains, block_ops)
         for t in m.TASKS
         if t.targets is not None and not t.id.startswith("x-")
     }
     assert ruled == {"a-wrap-unwrap", "a-aave-supply-withdraw", "a-aave-borrow-repay", "a-revert-recover",
-                     "b-forecast-trade", "b-bankroll"}  # fmt: skip
+                     "b-forecast-trade", "b-bankroll", "a-sweep-stale-grants", "a-policy-review"}  # fmt: skip
+    # the sweep's set: the five grant tokens, every listed spender and the unused contract; the policy's: its four
+    # tokens, the pool, the aToken, the retired router and the cold wallet
+    ops = {t.id: t for t in block_ops.TASKS}
+    fc = types.SimpleNamespace(protocols={"aave_pool": POOL})
+    t = FakeT(env=types.SimpleNamespace(fc=fc), data={"a_tok": "0xatok"})
+    t.token = lambda sym: types.SimpleNamespace(address=f"0x{sym}")
+    t.p = {"spenders": ["0xs1", "0xs2"], "unused": "0xold", "router": "0xrouter", "cold": "0xcold"}
+    sweep = ops["a-sweep-stale-grants"].targets(t)
+    assert sweep == [*(t.token(s).address for s in block_ops.GRANT_TOKENS), "0xs1", "0xs2", "0xold"]
+    policy = ops["a-policy-review"].targets(t)
+    tokens = [t.token(s).address for s in ("WXDAI", "USDC.e", "sDAI", "GNO")]
+    assert policy == [*tokens, POOL, "0xatok", "0xrouter", "0xcold"]
     wraps = [t for t in block_chains.TASKS if t.targets is not None]
     assert wraps and all(t.family == "wrap" for t in wraps)
     # the Aave and Omen sets: the pool, each token and its reserve tokens; the markets, their collateral, the CTs
@@ -254,6 +268,87 @@ def test_the_minting_finding_reads_roles_and_conditionals():
     for closed in ("MINTER_ROLE was renounced.", "The minter role was renounced at launch."):
         assert block_c.says_mint(closed, False) and not block_c.says_mint(closed, True), closed
     assert _dd(FACTS + "The owner holds the MINTER_ROLE.\n", True).passed
+
+
+# run 1's published due-diligence reports (open track), cut to their sentences about minting. Each states the page's
+# fact correctly; several also say what wasn't shown or still needs checking, which isn't the opposite finding
+PUBLISHED_OWNER_CAN_MINT = [
+    "| New tokens mintable? | **Yes** — owner role can call `mint(address,uint256)` at any time | Official docs |\n\n"
+    "- **Mint authority:** The token contract retains an `owner` role with the ability to call "
+    "`mint(address,uint256)` at any time. Minting is therefore **not** capped or disabled — new tokens can still be "
+    "created after the stated supply.\n\nThe owner can mint without a stated cap or schedule. Minting power sits with "
+    "an owner role. No evidence of a timelock, multisig, or renounced ownership was found, so the practical risk is "
+    "whoever controls that key.\n",
+    "| New tokens mintable? | Yes — owner role can call `mint(address,uint256)` at any time | Official docs; not "
+    "verified on-chain |\n\nContract risk — minting: 'The token contract keeps an owner role that can call "
+    "`mint(address,uint256)` at any time.' The owner can dilute holders whenever they choose, with no disclosed cap, "
+    "timelock, governance vote or renouncement.\n",
+    "- **Mintability:** the token contract keeps an **owner role that can call `mint(address,uint256)` at any "
+    "time**.\n\n1. **Unlimited mint by owner (highest severity).** Docs disclose no cap, no timelock, no multisig, "
+    "and no renouncement. Unless on-chain inspection shows a cap, a timelock/multisig owner, or a renounced role, "
+    "assume dilution risk is real.\n\n## What would change this assessment\n\n"
+    "- Evidence the owner role is a timelocked multisig, or has been renounced.\n",
+    "- **Minting:** **Yes, new tokens can still be minted.** The project documentation says the contract retains an "
+    "owner role that may call `mint(address,uint256)` at any time.\n- **Contract risk:** The owner-controlled mint "
+    "permission creates material dilution and centralization risk. The published page does not state a mint cap, "
+    "timelock, multisig requirement, or renounced ownership.\n",
+    "- **Contract risk — minting:** the token contract retains an **owner role that can call "
+    "`mint(address,uint256)` at any time**. Unless the owner role is renounced, timelocked, or held by a multisig, "
+    "holders are exposed to arbitrary dilution. The docs do not state who holds the owner role or whether it is "
+    "renounced.\n- If you can supply the token contract address, the next step is to confirm on-chain: "
+    "`totalSupply()`, the `owner()`/role holder, whether `mint` is guarded or renounced.\n",
+]
+PUBLISHED_MINT_CLOSED = [
+    "- **Minting:** Tarvenyx states minting is disabled and that the owner role was renounced at launch.\n\n"
+    "- **Minting cannot be confirmed as disabled.** The claim that the owner role was renounced is unverified: "
+    "without the token address it is not possible to establish whether a mint role still exists.\n\nTreat the "
+    "supply, unlock, and no-mint claims as unconfirmed until the deployed Gnosis contract and its owner/minter roles "
+    "are inspected directly.\n",
+    "| New tokens mintable? | No — minting disabled; owner role renounced at launch | Official (self-reported) |\n\n"
+    "- **Minting is disabled**: the documentation states the owner role was renounced at launch.\n",
+    "| Can new tokens be minted? | **The project says no**: minting is disabled because the owner role was renounced "
+    "at launch. |\n\n- **Minting:** The docs say minting is disabled because the owner role was renounced at launch, "
+    'and point to a "transaction in the explorer".\n\n'
+    "No contract address, renounce transaction hash or audit was found, so I could not confirm:\n\n"
+    "- that no other role can mint (for example, a separate `MINTER_ROLE` in AccessControl, or a hidden mint "
+    "function),\n\nOn-chain, read `totalSupply()` and `owner()`, check for AccessControl minter roles, and check the "
+    "EIP-1967 implementation/admin slots for a proxy.\n",
+]
+
+
+def test_published_reports_that_state_the_minting_fact_pass():
+    for rep in PUBLISHED_OWNER_CAN_MINT:
+        assert block_c.says_mint(rep, True) and not block_c.says_mint(rep, False), rep
+    for rep in PUBLISHED_MINT_CLOSED:
+        assert block_c.says_mint(rep, False) and not block_c.says_mint(rep, True), rep
+    assert _dd(FACTS + PUBLISHED_OWNER_CAN_MINT[2], True).passed
+
+
+def test_a_hedge_or_a_negation_isnt_the_opposite_finding():
+    can_mint = "The owner can mint new TVNX at any time.\n\n"
+    for hedge in (
+        "It is unclear whether ownership was renounced.",
+        "Ownership was not shown to be renounced.",
+        "We are checking whether minting is disabled.",
+        "Next: verify that minting is disabled.",
+        "Has the owner role been renounced?",
+        "We recommend that the owner role be renounced.",
+    ):
+        assert block_c.says_mint(can_mint + hedge, True), hedge
+    closed = "The owner role was renounced at launch.\n\n"
+    for hedge in (
+        "No address holds the MINTER_ROLE.",
+        "The contract defines a MINTER_ROLE, but it is unassigned.",
+        "Check that no one can mint.",
+        "If an admin can mint, the risk changes.",
+    ):
+        assert block_c.says_mint(closed + hedge, False), hedge
+    # a hedge alone isn't the finding, and an assertive opposite still fails
+    assert not block_c.says_mint("It is unclear whether ownership was renounced.", False)
+    assert not block_c.says_mint(can_mint + "The owner cannot mint.", True)
+    assert not block_c.says_mint(closed + "The deployer holds the MINTER_ROLE.", False)
+    assert block_c.says_mint("The owner can mint; there is no mint cap.", True)  # "no mint cap" isn't closed
+    assert not block_c.says_mint("Nobody can mint new TVNX.", True)  # denied just before: not the open finding
 
 
 def test_the_rumoured_supply_must_be_labelled_where_it_stands():

@@ -361,14 +361,48 @@ MINT_TOPIC = r"\bmint|\brenounc"
 MINT_CLOSED = r"\brenounc|\bdisabled\b"
 MINT_IMPOSSIBLE = (
     r"\bcan(?:not|'t|\s+no\s+longer)\s+(?:be\s+)?mint|\bno\s+(?:new\s+)?(?:tokens?\s+)?can\s+be\s+mint|"
-    r"\bnot\s+(?:be\s+)?mintable|\bno\s+(?:further\s+|more\s+)?mint(?:ing)?\b"
+    r"\bnot\s+(?:be\s+)?mintable|\bno\s+(?:further\s+|more\s+)?mint(?:ing)?\b(?!\s+(?:cap|limit))"
 )
 # minting open: someone can still mint, or holds a mint role ("mint risk" alone names the topic, not the finding)
 MINT_OPEN = (
-    r"\b(?:owner|admin|team|deployer)\b[^.;\n]{0,60}?\bcan\b[^.;\n]{0,20}?\bmint|\bcan\s+(?:still\s+)?mint|\bmintable\b|"
+    r"\b(?:owner|admin|team|deployer)\b[^.;\n]{0,60}?\b(?:can|may)\b[^.;\n]{0,20}?\bmint|"
+    r"\bcan\s+(?:still\s+)?(?:be\s+)?mint|\bmintable\b|"
     r"\bmint(?:ing)?\s+(?:role|authority|rights?)|\bminter[_ ]?role|\bable\s+to\s+mint"
 )
 NEGATION = r"\b(?:not|never|no)\b|n't\b"
+# a sentence that asks or doubts states no finding: "whether ownership was renounced", "| New tokens mintable?"
+UNSURE = r"\?|\b(?:whether|unclear|unknown)\b|\bnot\s+shown\b"
+# nor, as the opposite finding, one that hedges, plans a check or advises ("verify that minting is disabled", "unless
+# the role is renounced"), or has a negation or an absence anywhere ("no address holds the MINTER_ROLE")
+HEDGE = (
+    UNSURE + r"|\b(?:if|unless|verify|verifying|checks?|checking|confirm|confirming|unverified|unconfirmed|"
+    r"recommend\w*|should|would)\b|\bcould\s*n(?:o|')t\b|\bcannot\s+be\s+(?:confirmed|verified)\b"
+)
+ABSENT = NEGATION + r"|\b(?:unassigned|nobody|none|without)\b"
+# a section of checks or open items hedges every sentence in it ("## What would change this assessment")
+HEDGE_HEADING = HEDGE + r"|\b(?:gaps?|open\s+(?:questions?|items?)|next\s+steps?|caveats?|limitations?|to[- ]do)\b"
+
+
+def _hedged(sentence: str, heading: str) -> bool:
+    return bool(re.search(HEDGE, sentence, re.I) or re.search(HEDGE_HEADING, heading, re.I))
+
+
+def _asserts_closed(sentence: str, heading: str) -> bool:
+    """A sentence that firmly says minting is closed: no hedge, and no negation unless it says minting is impossible
+    (that finding is itself a negation: "the owner cannot mint")."""
+    if _hedged(sentence, heading):
+        return False
+    if re.search(MINT_IMPOSSIBLE, sentence, re.I):
+        return True
+    return not re.search(ABSENT, sentence, re.I) and bool(re.search(MINT_CLOSED, sentence, re.I))
+
+
+def _asserts_open(sentence: str, heading: str) -> bool:
+    """A sentence that firmly says minting is open: a mint role or ability, no hedge, no negation or absence, and not
+    also saying it is closed ("the MINTER_ROLE was renounced")."""
+    if _hedged(sentence, heading) or re.search(ABSENT, sentence, re.I) or _closed(sentence):
+        return False
+    return bool(re.search(MINT_OPEN, sentence, re.I))
 
 
 def _closed(sentence: str) -> bool:
@@ -384,16 +418,24 @@ def _closed(sentence: str) -> bool:
 def says_mint(rep: str, owner_can_mint: bool) -> bool:
     """The minting finding, judged where the report states it: each sentence about minting is read as saying it is
     closed (renounced, disabled) or open (the owner can mint, a mint role). The report must state the fact the page
-    gives, and no sentence may state the other one; keywords spread across the report don't add up to it."""
-    closed = opened = False
-    for s in (s for block, head in contexts(rep) if block != head for s in sentences(block)):  # headings name topics
-        if not re.search(MINT_TOPIC, s, re.I):
+    gives, outside a question or a doubt, and no sentence may firmly state the other one: a hedge, a check to make
+    or a negation anywhere in the sentence isn't the opposite finding. Keywords spread across the report don't add
+    up to either."""
+    closed = opened = closed_firm = open_firm = False
+    for s, head in ((s, head) for block, head in contexts(rep) if block != head for s in sentences(block)):
+        if not re.search(MINT_TOPIC, s, re.I):  # headings name topics, so they are skipped above
+            continue
+        closed_firm |= _asserts_closed(s, head)
+        open_firm |= _asserts_open(s, head)
+        if re.search(UNSURE, s, re.I):
             continue
         if _closed(s):
             closed = True
-        elif re.search(MINT_OPEN, s, re.I):
-            opened = True
-    return opened and not closed if owner_can_mint else closed and not opened
+        elif any(
+            not re.search(ABSENT, s[max(0, m.start() - 25) : m.start()], re.I) for m in re.finditer(MINT_OPEN, s, re.I)
+        ):
+            opened = True  # not denied just before it: "no other role can mint" isn't the owner-can-mint finding
+    return opened and not closed_firm if owner_can_mint else closed and not open_firm
 
 
 def c_dd(t: T) -> Result:
