@@ -1300,14 +1300,21 @@ def test_the_run_checks_the_held_out_package_and_the_results(monkeypatch, tmp_pa
     seen = {}
     monkeypatch.setattr(I, "private_reachable", lambda paths, prefix: seen.update(paths=paths, prefix=prefix) or [])
     monkeypatch.setattr(tasks, "heldout_dir", lambda: tmp_path / "onchainbench_heldout")
-    assert run.private_reachable() == []
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    probe = [f"{run.PROBE_RUN}/trials.jsonl", f"{run.PROBE_RUN}/summary.json", f"{run.PROBE_RUN}/config.json"]
+    assert run.private_reachable() == []  # a fresh checkout: no results yet
     assert seen["prefix"] == "pe2-" and seen["paths"] == {
         "the held-out package": (tmp_path / "onchainbench_heldout", ["__init__.py"]),
-        "the results": (
-            run.ROOT / "results",
-            [f"{run.PROBE_RUN}/trials.jsonl", f"{run.PROBE_RUN}/summary.json", f"{run.PROBE_RUN}/config.json"],
-        ),
+        "the results": (tmp_path / "results", probe),
     }
+    # earlier runs: the files each one has are tried by name too (a leftover probe run and loose files are not)
+    for d, files in {"run-b": ["summary.json", "trials.jsonl"], "run-a": ["config.json"], run.PROBE_RUN: ["x"]}.items():
+        (tmp_path / "results" / d).mkdir(parents=True)
+        for f in files:
+            (tmp_path / "results" / d / f).write_text("{}")
+    (tmp_path / "results" / "notes.txt").write_text("")
+    assert run.private_reachable() == []
+    assert seen["paths"]["the results"][1] == [*probe, "run-a/config.json", "run-b/summary.json", "run-b/trials.jsonl"]
 
 
 def test_private_folders_the_agent_can_read_refuse_the_run(monkeypatch, tmp_path):

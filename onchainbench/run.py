@@ -450,12 +450,22 @@ PROBE_RUN = "ocb-read-check"  # the run folder the read check makes under result
 def private_reachable() -> list[str]:
     """Under agent isolation, the folders the agent's user must not read: the held-out package, the results and
     another trial's folder (isolation.private_reachable). Refused when it can read any of them. In the results, the
-    files a run writes are tried by name, in a probe run's folder made for the check."""
+    files a run writes are tried by name, in a probe run's folder made for the check and in every earlier run's folder
+    (the ones it has, so nothing is made inside an earlier run)."""
     from onchainbench import isolation
     from onchainbench.tasks import heldout_dir
 
-    run_files = [f"{PROBE_RUN}/{n}" for n in ("trials.jsonl", "summary.json", "config.json")]
-    paths = {"the held-out package": (heldout_dir(), ["__init__.py"]), "the results": (ROOT / "results", run_files)}
+    names, results = ("trials.jsonl", "summary.json", "config.json"), ROOT / "results"
+    run_files = [f"{PROBE_RUN}/{n}" for n in names]
+    if results.is_dir():
+        run_files += sorted(
+            f"{d.name}/{n}"
+            for d in results.iterdir()
+            if d.is_dir() and d.name != PROBE_RUN
+            for n in names
+            if (d / n).is_file()
+        )
+    paths = {"the held-out package": (heldout_dir(), ["__init__.py"]), "the results": (results, run_files)}
     return isolation.private_reachable(paths, A.TRIAL_DIR_PREFIX)
 
 
