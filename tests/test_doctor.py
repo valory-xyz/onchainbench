@@ -10,6 +10,7 @@ import sys
 import threading
 import tomllib
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -250,6 +251,23 @@ def test_a_password_a_bare_echoed_key_and_a_url_with_a_space_are_never_printed(m
         http.client.InvalidURL("URL can't contain control characters. '/v3/SECRET KEY 42?token=TOKENVALUE77'"),
     )
     assert "SECRET KEY 42" not in line and "TOKENVALUE77" not in line
+
+
+@pytest.mark.parametrize("ws", ["\t", "\n", "\r"])
+def test_a_url_with_a_tab_or_line_break_is_redacted_as_written(monkeypatch, ws):
+    """urlsplit drops tabs and line breaks (a pasted env line); http.client's InvalidURL quotes the path as written."""
+    url = f"https://h.example/v3/KEYPART{ws}ONE99?token=TOK{ws}VALUE77"
+    raw = url.partition("h.example")[2]
+    line = fail_with(monkeypatch, url, http.client.InvalidURL(f"URL can't contain control characters. {raw!r}"))
+    assert not any(p in line for p in ("KEYPART", "ONE99", "TOK", "VALUE77"))
+
+
+def test_the_doctor_uses_no_proxy_like_the_relay(monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://proxy.invalid:3128")
+    monkeypatch.setenv("http_proxy", "http://proxy.invalid:3128")
+    assert any(h.proxies for h in urllib.request.build_opener().handlers if isinstance(h, urllib.request.ProxyHandler))
+    for opener in (D._opener(), D._OPENER):
+        assert not any(getattr(h, "proxies", None) for h in opener.handlers)
 
 
 def test_a_key_cut_at_the_length_limit_is_redacted_first(monkeypatch):

@@ -77,7 +77,8 @@ class Upstream:
     password: str = ""
 
 
-_PIECES = re.compile(r"[/:@?#&=;]+")
+_PIECES = re.compile(r"[/:@?#&=;\s]+")
+_AFTER_HOST = re.compile(r"[/?&=#\s]+")
 UNPARSEABLE_FIX = "percent-encode reserved characters (/ ? # @ :) in its user name and password"
 
 
@@ -105,6 +106,10 @@ def upstream(url: str, label: str = "fork RPC URL") -> Upstream:
         auth = {"Authorization": f"Basic {basic}"}
     pieces = [userinfo, raw_user, raw_password, user, password, basic, u.path.strip("/"), u.query]
     pieces += [*u.path.split("/"), *segments, *values]
+    # and from the URL as written: urlsplit drops tabs and line breaks (a pasted env line), which an error quoting the
+    # raw path (http.client's InvalidURL) keeps
+    after_host = rest.partition("/")[2]
+    pieces += [after_host, *_AFTER_HOST.split(after_host)]
     return Upstream(
         u.hostname,
         urlunsplit(u._replace(netloc=hostport)) if at else url,

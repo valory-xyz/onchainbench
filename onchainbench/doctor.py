@@ -49,7 +49,10 @@ class Check:
 
 
 def python_checks() -> list[Check]:
-    """Python's version, whether it runs in a virtual environment, and the bench's dependencies installed."""
+    """Python's version, whether it runs in a virtual environment, and the bench's dependencies installed. The
+    dependencies row can report litellm, pyyaml and zstandard; without eth-abi, eth-account, eth-hash or eth-utils
+    the bench can't import at all (onchainbench.evm needs them), so `python -m onchainbench.run` stops with a
+    ModuleNotFoundError naming the package before the doctor starts."""
     from onchainbench.run import python_packages
 
     have = sys.version_info[:2]
@@ -126,7 +129,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError(f"HTTP {code} redirect to {host(newurl)}, not followed: use the URL it redirects to")
 
 
-_OPENER = urllib.request.build_opener(NoRedirect)
+# no proxy, as the run's relay (http.client) uses none: through http(s)_proxy an upstream the relay can't reach
+# would pass here
+def _opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+
+_OPENER = _opener()
 
 
 def _open(req: urllib.request.Request, timeout: float):
