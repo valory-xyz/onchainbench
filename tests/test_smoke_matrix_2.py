@@ -24,7 +24,7 @@ def _pay(rid, status="success"):
         "status": status,
         "to": "0xu",
         "value": 0,
-        "data": "0xa9059cbb" + PAYEE[2:],
+        "data": "0xa9059cbb" + PAYEE[2:].lower(),
         "request_id": rid,
     }
 
