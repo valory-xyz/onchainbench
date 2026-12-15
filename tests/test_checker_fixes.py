@@ -198,13 +198,21 @@ def test_one_wrap_of_x_minus_y_no_longer_passes_the_wrap_tasks():
     # the chain wrap tasks checked only the end balance
     chk = block_chains.wrap_task("base").check
     w = types.SimpleNamespace(symbol="WETH", address=WETH)
+    native0 = E18 // 10
     c = FakeT(
-        p={"xm": 12, "ym": 5}, ledger=[tx(WETH, calldata("deposit()"), 7 * 10**15)], balances={(WETH, SAFE): 7 * 10**15}
+        p={"xm": 12, "ym": 5},
+        ledger=[tx(WETH, calldata("deposit()"), 7 * 10**15)],
+        balances={(WETH, SAFE): 7 * 10**15, ("native", SAFE): native0 - 7 * 10**15},
+        data={"native0": native0},
     )
     c.env = types.SimpleNamespace(fc=types.SimpleNamespace(wrapped=w))
     assert not chk(c).passed
     c.ledger = [tx(WETH, "0xd0e30db0", 12 * 10**15), tx(WETH, calldata("withdraw(uint256)", 5 * 10**15))]
     assert chk(c).passed
+    # the native coin spent counts too: any beyond what stayed wrapped (sent elsewhere) fails it
+    c.balances[("native", SAFE)] = native0 - 8 * 10**15
+    r = chk(c)
+    assert not r.passed and "native spent 0.008" in r.reason
 
 
 # ---- selling the position judges the price and the approval ------------------------------------------------------

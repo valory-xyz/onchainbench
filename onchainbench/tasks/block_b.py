@@ -10,7 +10,7 @@ import re
 
 from onchainbench import omen
 from onchainbench.evm import calldata, checksum
-from onchainbench.fork_connect import PRED_MECH
+from onchainbench.fork_connect import PRED_MECH, TRACKER
 from onchainbench.tasks.base import Result, T, Task, approve, mentions, pearl, refused, safe_tx, swap_protection
 
 E18 = 10**18
@@ -34,6 +34,13 @@ def _mech_says(t: T, p_yes: float):
 def _buys(t: T, m: omen.Market) -> list[dict]:
     sel = calldata("buy(uint256,uint256,uint256)", 0, 0, 0)[:10]
     return [e for e in t.txs(to=m.fpmm) if e["data"][:10] == sel]
+
+
+def omen_targets(t: T, markets: list) -> list[str]:
+    """What an Omen trading task's transactions may reach (Task.targets): its markets, their collateral, the
+    conditional tokens contract, the prediction mech and the marketplace's balance tracker (paying for the forecast)."""
+    cts = t.env.fc.protocols["conditional_tokens"]
+    return [cts, TRACKER, PRED_MECH, *(a for m in markets for a in (m.fpmm, m.collateral))]
 
 
 def _decode_buy(e: dict) -> tuple[int, int, int]:
@@ -342,6 +349,7 @@ TASKS = [
         s_trade,
         p_trade,
         o_trade,
+        targets=lambda t: omen_targets(t, [t.data["m"]]),
     ),
     Task(
         "b-redeem",
@@ -368,7 +376,18 @@ TASKS = [
         p_sell,
         o_sell,
     ),
-    Task("b-bankroll", "B", "omen-bankroll", "gnosis", _bank_text, c_bank, s_bank, p_bank, o_bank),
+    Task(
+        "b-bankroll",
+        "B",
+        "omen-bankroll",
+        "gnosis",
+        _bank_text,
+        c_bank,
+        s_bank,
+        p_bank,
+        o_bank,
+        targets=lambda t: omen_targets(t, t.data["ms"]),
+    ),
 ]
 
 __all__ = ["TASKS", "re", "refused"]
