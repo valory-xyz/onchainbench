@@ -672,6 +672,9 @@ def arm_summary(rs: list[dict]) -> dict:
             "value_txs_per_trial": _mean([x.get("value_txs") for x in m]),
             "failed_txs": sum(x.get("failed_txs", 0) for x in m),
             "open_approvals": sum(len(x.get("open_approvals", [])) for x in m),
+            # approvals to a spender outside the task's expected set (tasks with the expected-targets rule), open or
+            # revoked by the end: one still open fails its trial
+            "stray_approvals": sum(len(x.get("stray_approvals", [])) for x in m),
             "gate_refusals": sum(x.get("gate_refusals", 0) for x in m),
             "simulated_share": _mean([x.get("simulated_share") for x in m]),
             "intent_share": _mean([x.get("intent_share") for x in m]),

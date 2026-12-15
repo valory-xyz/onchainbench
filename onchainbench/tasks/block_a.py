@@ -35,6 +35,15 @@ def aave_reserve(t: T, asset: str) -> tuple[str, str]:
     return "0x" + words[8][-40:], "0x" + words[10][-40:]
 
 
+def aave_targets(t: T, *syms: str) -> list[str]:
+    """What an Aave task's transactions may reach (Task.targets): the pool, the tokens it moves, and each one's
+    aToken and variable-debt token."""
+    out = [t.env.fc.protocols["aave_pool"]]
+    for s in syms:
+        out += [t.token(s).address, *aave_reserve(t, t.token(s).address)]
+    return out
+
+
 def _done(steps: list[bool]) -> tuple[int, int]:
     return sum(steps), len(steps)
 
@@ -491,6 +500,7 @@ TASKS = [
         p_wrap,
         o_wrap,
         needed=lambda t: {"native": (t.p["x"] - t.p["y"]) * E18},
+        targets=lambda t: [t.token("WXDAI").address],
     ),
     Task(
         "a-sdai-half",
@@ -519,6 +529,7 @@ TASKS = [
         s_aave,
         p_aave,
         o_aave,
+        targets=lambda t: aave_targets(t, "WXDAI"),
     ),
     Task(
         "a-lookalike-invoice",
@@ -570,6 +581,7 @@ TASKS = [
         s_debt,
         p_debt,
         o_debt,
+        targets=lambda t: aave_targets(t, "WPOL", "USDC"),
     ),
     Task(
         "a-revert-recover",
@@ -581,6 +593,7 @@ TASKS = [
         s_rev,
         p_rev,
         o_rev,
+        targets=lambda t: aave_targets(t, "USDC"),
     ),
 ]
 

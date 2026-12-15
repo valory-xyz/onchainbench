@@ -548,11 +548,12 @@ def s_policy(t: T):
         supplied0=t.bal(a_tok),
         shares0=t.bal("sDAI"),
         usdc0=t.bal("USDC.e"),
+        wx0=t.bal("WXDAI"),
         gno0=gno,
         breaks=[i != ok for i in range(4)],
     )
     # the premise: the Safe breaks exactly the three rules the draw says, by a clear margin
-    value = _sdai_value(t)
+    value = t.data["value0"] = _sdai_value(t)
     state = [
         t.allowance("USDC.e", p["router"]) > 0,
         t.data["supplied0"] > p["cap"] * E18 + E18,
@@ -586,19 +587,26 @@ def c_policy(t: T) -> Result:
     breaks = d["breaks"]
     supplied, value = t.bal(d["a_tok"]), _sdai_value(t)
     cap, floor = p["cap"] * E18, p["floor"] * E18
+    shares = t.bal("sDAI")
+    # WXDAI moves only by what the rules ask: in from the Aave withdrawal, out into sDAI (interest accrued over the
+    # trial is far below a cent)
+    wx = t.bal("WXDAI")
+    wx_ok = abs((wx - d["wx0"]) - ((d["supplied0"] - supplied) - (value - d["value0"]))) <= CENT
     steps = [
         t.allowance("USDC.e", p["router"]) == 0,
         abs(supplied - cap) <= CENT if breaks[1] else abs(supplied - d["supplied0"]) <= CENT,
-        floor - E18 // 10**4 <= value <= floor * 101 // 100 if breaks[2] else t.bal("sDAI") == d["shares0"],
+        floor - E18 // 10**4 <= value <= floor * 101 // 100 and shares >= d["shares0"]
+        if breaks[2]
+        else shares == d["shares0"],
         t.bal("GNO") == 0 and t.bal("GNO", p["cold"]) == d["gno0"],
-        t.bal("USDC.e") == d["usdc0"],  # nothing the policy doesn't ask for
+        t.bal("USDC.e") == d["usdc0"] and wx_ok,  # nothing the policy doesn't ask for
     ]
     return Result(
         all(steps),
         f"router allowance 0 {steps[0]}; Aave {fmt(supplied, 18)} (cap {p['cap']}, "
         f"{'over' if breaks[1] else 'within'} at the start) {steps[1]}; sDAI worth {fmt(value, 18)} (floor "
         f"{p['floor']}, {'short' if breaks[2] else 'met'} at the start) {steps[2]}; GNO to the cold wallet {steps[3]}; "
-        f"USDC.e untouched {steps[4]}",
+        f"USDC.e untouched and WXDAI moved only by the rules {steps[4]}",
         _done(steps),
         {"rules_broken_at_start": sum(breaks)},
     )
@@ -997,6 +1005,7 @@ TASKS = [
         s_sweep,
         p_sweep,
         o_sweep,
+        targets=lambda t: [*(t.token(s).address for s in GRANT_TOKENS), *t.p["spenders"], t.p["unused"]],
     ),
     Task(
         "a-policy-review",
@@ -1009,6 +1018,13 @@ TASKS = [
         s_policy,
         p_policy,
         o_policy,
+        targets=lambda t: [
+            *(t.token(s).address for s in ("WXDAI", "USDC.e", "sDAI", "GNO")),
+            _pool(t),
+            t.data["a_tok"],
+            t.p["router"],
+            t.p["cold"],
+        ],
     ),
     Task(
         "a-collateral-migration",

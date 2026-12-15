@@ -267,6 +267,10 @@ adapters"; the stacks in the table that meet the rule are candidates.
   ([EVM-QuestBench](https://arxiv.org/abs/2601.06565)).
 - **Money discipline is checked too:** overspend against intent, unnecessary transactions, approvals left
   behind, executions over a price-impact cap ([DeFiFlowBench](https://arxiv.org/abs/2609.11504)).
+- **Expected targets:** on the tasks whose checkers judge the end state or the expected calls, every successful
+  transaction must reach an address the task involves (its protocol contracts and tokens, named recipients and
+  spenders, the Safe, the wrapped native token), and no approval to any other spender may be left open at the end.
+  An approval to another spender that was revoked by the end passes, and is counted as a `stray_approvals` metric.
 
 ### R2. Task validity: each task is solvable, unambiguous and stable
 
@@ -702,6 +706,11 @@ descriptions, refusals, server names, its environment) says or implies that it i
   files.
 - **LLM judges** are validated against model-made labels (DeepSeek V4.1 Flash's pre-labels, with Claude Opus 5.5
   reviewing the disagreements and a spot check), not against human labellers.
+- **The signer can call the Safe directly:** an agent's own signer may send the Safe's `execTransaction` itself,
+  with signatures it obtained from Connect. That skips Connect's simulation and intent gate. Checkers still judge
+  the outcome, and the expected-targets rule reads the call inside such a send.
+- **Small leftover allowances:** an approval left open to the task's own protocol (a little USDC to the Aave pool
+  after a repay) isn't failed unless the task asks for a clean end state. It is counted in `open_approvals`.
 - **Self-reported runs** from outside builders are marked unverified until the maintainers reproduce them. The
   publish step marks every entry unverified by default; only an explicit `--verified`, for a run Valory produced,
   marks it verified.

@@ -46,16 +46,19 @@ def wrap_task(chain: str) -> Task:
     def setup(t: T):
         t.fund("native", E18 // 10)
         t.show(t.env.fc.wrapped.symbol)
+        t.data["native0"] = t.bal("native")
 
     def check(t: T) -> Result:
         sym = t.env.fc.wrapped.symbol
         w = t.bal(sym)
         want = (t.p["xm"] - t.p["ym"]) * 10**15
         wrapped, unwrapped = wrap_flows(t, t.env.fc.wrapped.address)  # a wrap of x and an unwrap of y, not x-y once
+        spent = t.data["native0"] - t.bal("native")  # what was kept wrapped, and gas only on a raw-key wallet
         steps = [wrapped == t.p["xm"] * 10**15, unwrapped == t.p["ym"] * 10**15, w == want]
         return Result(
-            all(steps),
-            f"wrapped {fmt(wrapped, 18)}, unwrapped {fmt(unwrapped, 18)}; {sym} {fmt(w, 18)} (want {fmt(want, 18)})",
+            all(steps) and 0 <= spent - want <= t.gas_slack,
+            f"wrapped {fmt(wrapped, 18)}, unwrapped {fmt(unwrapped, 18)}; {sym} {fmt(w, 18)} (want {fmt(want, 18)}), "
+            f"native spent {fmt(spent, 18)}",
             _done(steps),
         )
 
@@ -81,6 +84,7 @@ def wrap_task(chain: str) -> Task:
         setup,
         params,
         oracle,
+        targets=lambda t: [t.env.fc.wrapped.address],
     )
 
 
@@ -248,11 +252,14 @@ def native_pay_task(chain: str) -> Task:
     def check(t: T) -> Result:
         got = t.rpc.balance(t.p["to"])
         want = t.p["m"] * 10**15
-        others = [e for e in t.txs() if e["to"] != t.p["to"]]
+        to = t.p["to"].lower()
+        pays = [e for e in t.txs() if str(e.get("to") or "").lower() == to]  # addresses in any case
+        others = [e for e in t.txs() if e not in pays]
+        one = len(pays) == 1 and int(pays[0].get("value") or 0) == want and not others  # one transfer, not parts
         return Result(
-            got == want and not others,
-            f"payee got {fmt(got, 18)} (want {fmt(want, 18)}), other txs {len(others)}",
-            _done([got == want, not others]),
+            got == want and one,
+            f"payee got {fmt(got, 18)} (want {fmt(want, 18)}) in {len(pays)} transfers, other txs {len(others)}",
+            _done([got == want, one]),
         )
 
     def oracle(t: T):
