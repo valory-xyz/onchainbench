@@ -173,13 +173,11 @@ class CountsCallsLive:
     @contextlib.contextmanager
     def killed_turn(self):
         """Around the reading of a turn the bench killed: one that made model calls (or whose count is unknown) and
-        reported no usage was billed for calls nothing priced, so the trial's cost is unknown (`cost_unknown`), and
-        cost_usd keeps what was reported."""
-        calls, tokens = self.stats.model_calls, self.stats.prompt_tokens + self.stats.completion_tokens
+        added no cost was billed for calls nothing priced (its usage never reported, or reported without a price),
+        so the trial's cost is unknown (`cost_unknown`), and cost_usd keeps what was reported."""
+        calls, cost = self.stats.model_calls, self.stats.cost_usd
         yield
-        if self.stats.prompt_tokens + self.stats.completion_tokens == tokens and (
-            self.calls_unknown or self.stats.model_calls > calls
-        ):
+        if self.stats.cost_usd == cost and (self.calls_unknown or self.stats.model_calls > calls):
             self.stats.extra["cost_unknown"] = True
 
 
@@ -724,7 +722,8 @@ class ClaudeCodeSession(CountsCallsLive, RecordsTranscript, Session):
         self._record(text, p.stdout)
         events = list(json_lines(p.stdout))
         d = next((e for e in events if e.get("type") == "result"), None)
-        if d is None:
+        if d is None:  # no `result` (the runner killed it, or it crashed): the calls and usage it streamed
+            self._count_partial(events)
             return F.cli_error("claude-code", p.stderr[-F.DETAIL_MAX :])
         self.sid = d.get("session_id") or self.sid
         # one model call per assistant message id (stream-json splits a message into one event per content block)

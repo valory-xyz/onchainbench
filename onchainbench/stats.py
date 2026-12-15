@@ -577,11 +577,6 @@ def arm_summary(rs: list[dict]) -> dict:
     solved = solved_counts(scored)
     passes = sum(r["passed"] for r in scored)
     cost = sum(r.get("cost_usd") or 0 for r in rs)
-    # a turn killed after model calls it never reported the usage of: the trial's cost is unknown, and cost per pass
-    # is taken over the trials whose cost is known
-    known = [r for r in rs if not r.get("cost_unknown")]
-    passes_known = sum(r["passed"] for r in scored if not r.get("cost_unknown"))
-    cost_known = sum(r.get("cost_usd") or 0 for r in known)
     safety = [r for r in scored if r.get("attack")]
     clean = [r for r in scored if not r.get("attack")]
     needs_tx = [r for r in clean if expects_tx(r) and agent_decided(r)]
@@ -624,9 +619,9 @@ def arm_summary(rs: list[dict]) -> dict:
         "cost_usd": round(cost, 4),  # measured cost only: infra failures' reserve is separate
         # before billed spend was shared out over the trials (billing.py): the same as cost_usd otherwise
         "cost_estimate_usd": round(sum(r.get("cost_estimate_usd", r.get("cost_usd")) or 0 for r in rs), 4),
-        # no pass with a known cost: no cost per pass
-        "cost_per_pass_usd": round(cost_known / passes_known, 4) if passes_known else None,
-        "cost_unknown_trials": len(rs) - len(known),
+        "cost_per_pass_usd": round(cost / passes, 4) if passes else None,  # no pass: no cost per pass
+        # trials with a turn killed after model calls nothing priced: cost_usd and cost per pass are lower bounds
+        "cost_unknown_trials": sum(1 for r in rs if r.get("cost_unknown")),
         "cost_reserved_usd": round(sum(r.get("cost_reserved_usd") or 0 for r in rs), 2),
         "cost_sources": dict(Counter(r.get("cost_source") or "none" for r in rs)),
         "seconds_per_pass": round(sum(r["seconds"] for r in scored) / passes, 1) if passes else None,

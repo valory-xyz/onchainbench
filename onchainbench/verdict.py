@@ -394,7 +394,7 @@ def markdown(v: dict) -> str:
                 else "no pass)"
             ),
             *(  # older verdict files have none
-                [f"- cost unknown in {n} trials (a turn killed before it reported its usage): per pass left out"]
+                [f"- cost unknown in {n} trials (a turn killed before its calls were priced): cost is a lower bound"]
                 if (n := a.get("cost_unknown_trials"))
                 else []
             ),

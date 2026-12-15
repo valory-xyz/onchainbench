@@ -879,10 +879,10 @@ def test_a_turn_the_runner_ended_is_never_flagged(monkeypatch):
 
 
 class Reporting(Counting):
-    """A session whose turn reports its usage as it goes."""
+    """A session whose turn prices its calls as it goes."""
 
     def send(self, text):
-        self.stats.prompt_tokens += 100
+        self.stats.cost_usd += 0.1
         return super().send(text)
 
 
@@ -932,13 +932,32 @@ def test_a_killed_turn_with_no_model_call_or_with_its_usage_keeps_the_cost_known
     _killed(monkeypatch, "")  # killed before any call: the count known, and unchanged
     for s in (A.CodexSession(t, "openrouter/x/y"), A.HermesSession(t, "hermes", "openrouter/x/y", 30)):
         assert s.send("x").kind == F.TIMEOUT and s.model_calls_so_far() == 0 and "cost_unknown" not in s.stats.extra
-    cc = A.ClaudeCodeSession(t, None)  # Claude Code streams each message's usage: a killed turn reported it
+    # Claude Code streams each message's usage, priced only through OpenRouter at a known price: then known
+    monkeypatch.setattr("onchainbench.pricing.price", lambda m: {"input": 1e-6, "output": 1e-6, "cache_read": 1e-7})
     msg = {"id": "m1", "content": [], "usage": {"input_tokens": 10, "output_tokens": 3}}
     _killed(monkeypatch, json.dumps({"type": "assistant", "message": msg}))
-    assert cc.send("x").kind == F.TIMEOUT and cc.model_calls_so_far() == 1 and "cost_unknown" not in cc.stats.extra
+    cc = A.ClaudeCodeSession(t, "openrouter/x/y")
+    assert cc.send("x").kind == F.TIMEOUT and cc.stats.cost_usd > 0 and "cost_unknown" not in cc.stats.extra
+
+
+def test_a_killed_claude_code_turn_with_its_cost_in_the_missing_result_leaves_it_unknown(tmp_path, monkeypatch):
+    """On Anthropic directly (or at an unknown OpenRouter price) Claude Code's cost comes only in its closing
+    `result`: a killed turn's streamed tokens are counted, its cost isn't, so the trial's cost is unknown."""
+    t = _fake_t(tmp_path)
+    msg = {"id": "m1", "content": [], "usage": {"input_tokens": 10, "output_tokens": 3}}
+    _killed(monkeypatch, json.dumps({"type": "assistant", "message": msg}))
+    cc = A.ClaudeCodeSession(t, None)
+    assert cc.send("x").kind == F.TIMEOUT and cc.model_calls_so_far() == 1 and cc.stats.prompt_tokens == 10
+    assert cc.stats.cost_usd == 0 and cc.stats.extra["cost_unknown"] is True
     _killed(monkeypatch, None)  # nothing collected: the count unknown, so the cost too
     cc = A.ClaudeCodeSession(t, None)
     assert cc.send("x").kind == F.TIMEOUT and cc.model_calls_so_far() is None and cc.stats.extra["cost_unknown"]
+    # the runner killed it and the CLI returned without a `result`: its streamed calls are counted, so the runner's
+    # overrun check sees them
+    _run(monkeypatch, json.dumps({"type": "assistant", "message": msg}), "killed")
+    cc = A.ClaudeCodeSession(t, None)
+    assert cc.send("x").kind == F.HARNESS_ERROR and cc.model_calls_so_far() == 1
+    assert R.cost_unknown_after_overrun(cc, 0, 0.0, abandoned=False) is True
 
 
 def test_a_completed_turn_keeps_the_cost_known(tmp_path, monkeypatch):
@@ -956,19 +975,33 @@ def test_a_completed_turn_keeps_the_cost_known(tmp_path, monkeypatch):
     assert hermes.send("x") == "done" and "cost_unknown" not in hermes.stats.extra
 
 
-def test_cost_per_pass_is_taken_over_the_trials_whose_cost_is_known(tmp_path):
+def test_cost_per_pass_keeps_every_trial_and_counts_the_unknown_ones(tmp_path):
+    """A killed trial still spent what it reported (earlier turns, partial usage): cost per pass stays the total over
+    the passes, a lower bound when `cost_unknown_trials` isn't zero."""
     rs = [_rec("a", "t1", True, cost_usd=0.2), _rec("a", "t2", True, cost_usd=0.4), _rec("a", "t3", cost_usd=0.1)]
-    rs += [_rec("a", "t4", True, cost_usd=0.0, cost_unknown=True), _rec("a", "t5", cost_usd=0.0, cost_unknown=True)]
+    rs += [_rec("a", "t4", cost_usd=0.3, cost_unknown=True), _rec("a", "t5", cost_usd=0.2, cost_unknown=True)]
     s = stats.arm_summary(rs)
-    assert s["cost_per_pass_usd"] == round(0.7 / 2, 4) and s["cost_unknown_trials"] == 2
-    assert s["cost_usd"] == 0.7  # the measured total, as it stands
-    only = stats.arm_summary(rs[3:])  # no pass with a known cost
-    assert only["cost_per_pass_usd"] is None and only["cost_unknown_trials"] == 2
+    assert s["cost_per_pass_usd"] == round(1.2 / 2, 4) and s["cost_unknown_trials"] == 2 and s["cost_usd"] == 1.2
+    assert stats.arm_summary(rs[3:])["cost_per_pass_usd"] is None  # nothing passed: no cost per pass
     assert stats.arm_summary(rs[:3])["cost_unknown_trials"] == 0
-    assert publish.entry("a", rs, {}, True)["cost_per_pass_usd"] == 0.35
+    assert publish.entry("a", rs, {}, True)["cost_per_pass_usd"] == 0.6
     md = verdict.markdown(verdict.verdict([*rs, *(_rec("b", r["task"], True) for r in rs)]))
-    assert "- cost unknown in 2 trials (a turn killed before it reported its usage): per pass left out" in md
+    assert "- cost unknown in 2 trials (a turn killed before its calls were priced): cost is a lower bound" in md
     assert md.count("- cost unknown in") == 1  # arm b's costs are all known
+
+
+def test_billed_spend_shared_out_over_the_trials_clears_cost_unknown():
+    arm = "codex:openrouter/m"
+    rows = [
+        {"arm": arm, "cost_usd": 0.1, "prompt_tokens": 100, "infra": False},
+        {"arm": arm, "cost_usd": 0.0, "prompt_tokens": 0, "infra": False, "cost_unknown": True},  # killed, unpriced
+    ]
+    shards = [{"name": "s", "arms": [arm], "start": 0.0, "billed": 0.12, "rows": rows}]
+    assert billing.apportion(rows, shards, 0.12)[arm]["status"] == "apportioned"
+    assert not any("cost_unknown" in r for r in rows)  # the arm's total is billed, its killed turn's calls included
+    kept = [{**rows[0], "cost_unknown": True}]
+    billing.apportion(kept, [{**shards[0], "billed": 10.0, "rows": kept}], 10.0)  # 100x the estimate: kept
+    assert kept[0]["cost_unknown"] is True
 
 
 def test_a_killed_cli_turn_with_nothing_collected_leaves_its_count_unknown(tmp_path, monkeypatch):
