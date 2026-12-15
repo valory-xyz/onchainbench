@@ -114,6 +114,15 @@ def test_a_saved_transcript_is_redacted_and_nothing_else_changes(tmp_path, fmt, 
     assert written == [{k: scrub(v) if isinstance(v, str) else v for k, v in e.items()} for e in seen]
 
 
+@pytest.mark.parametrize("ws", ["\t", "\n", "\r"])
+def test_an_upstream_url_is_redacted_as_written(ws):
+    """The run's messages about a fork upstream (the relay, the fork's start-up error) use the same helper: a tab or
+    line break urlsplit drops still leaves no part of the path or query in a message quoting them as written."""
+    url = f"https://alice:pw{ws}42@h.example/v3/KEYPART{ws}ONE99?token=TOK{ws}VALUE77"
+    msg = redact.upstream_text(f"bad request for {url.partition('h.example')[2]!r} and {url}", url)
+    assert not any(p in msg for p in ("KEYPART", "ONE99", "TOK", "VALUE77", "pw")) and msg.endswith(" and h.example")
+
+
 def test_the_patterns_and_values():
     assert redact.text(f"Authorization: Bearer {TOKEN}") == f"Authorization: Bearer {R_}"
     assert redact.text(f"bearer   {TOKEN}xyz==") == f"bearer   {R_}"
