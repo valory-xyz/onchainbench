@@ -20,6 +20,7 @@ The held-out set is private (onchainbench-heldout): install it, or point
 (a harness template is in [examples/arm-template/](examples/arm-template/)).
 
 ```bash
+.venv/bin/python -m onchainbench.run --doctor [--arms <list>]   # no run: checks the setup, one line per check with its fix
 .venv/bin/python -m onchainbench.run --arms oracle,null,cheater --split open --run validate  # validate tasks (no model)
 .venv/bin/python scripts/validate_run.py results/validate/trials.jsonl --split open  # its verdict: null and cheater
 # must FAIL every task, so their FAIL lines are expected; the run prints the same verdict ("valid") last
