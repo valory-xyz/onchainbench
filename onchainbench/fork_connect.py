@@ -411,6 +411,7 @@ class ForkConnect(IntentGate, MockConnect):  # IntentGate: the interim emulation
         data = str(tx.get("input") or "0x").lower()  # hex case carries no meaning: checks compare lowercase calldata
         ok = int(r.get("status", "0x0"), 16) == 1
         out = {"sender": "key", "to": to, "value": value, "data": data, "status": "success" if ok else "reverted"}
+        out["from"] = str(tx.get("from") or "").lower()  # the signing account: the wallet's, or the Safe arm's signer
         if int(tx.get("from", "0x0"), 16) == int(self.s.safe, 16):  # the agent's own account (fc.s.safe on raw arms)
             # balances just before it: the logs give the tokens; native is what the send spent, value plus gas
             gas = int(r.get("gasUsed", "0x0"), 16) * int(r.get("effectiveGasPrice") or tx.get("gasPrice") or "0x0", 16)
