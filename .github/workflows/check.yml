@@ -41,13 +41,14 @@ jobs:
       - run: scripts/check.sh --tests-only -m "not fork"  # held-out tests skip here: the held-out set isn't public
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7; gated with the others in the coverage job
         with: {name: coverage-tests, path: .coverage, include-hidden-files: true, retention-days: 1}
-  forks:  # the fork tests, round robin over the shards by node id (tests/conftest.py, --fork-shard); each shard runs
-    # them in one process (no xdist), so its relays hold each chain's fixed port as the forks group does locally;
-    # separate machines share no ports. tests/test_split_prep.py checks the matrix covers every shard once
+  forks:  # the fork tests, spread over the shards by their known times (tests/conftest.py, --fork-shard); each shard
+    # runs them in one process (no xdist), so its relays hold each chain's fixed port as the forks group does locally;
+    # separate machines share no ports. Five shards: each about as long as validate-open (about 800 s of fork tests
+    # in all, warm). tests/test_split_prep.py checks the matrix covers every shard once
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3, 4]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -65,7 +66,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap  # the Linux sandbox, as in the check job
       - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev,connect]"  # connect: as in check
       - name: fork tests, shard ${{ matrix.shard }}
-        run: .venv/bin/python -m pytest -q -p no:cacheprovider --fork-shard=${{ matrix.shard }}/3 --durations=30 --cov-fail-under=0 -rs
+        run: .venv/bin/python -m pytest -q -p no:cacheprovider --fork-shard=${{ matrix.shard }}/5 --durations=30 --cov-fail-under=0 -rs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7; gated with the others in the coverage job
         with: {name: "coverage-forks-${{ matrix.shard }}", path: .coverage, include-hidden-files: true, retention-days: 1}
   check-os:  # the same lint and tests on macOS and Windows, less the fork tests (platform-independent, run on Linux);

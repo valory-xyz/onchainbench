@@ -213,9 +213,33 @@ def test_fork_shards_partition_the_fork_tests_whatever_the_order():
     for n in range(1, 5):
         shards = [in_fork_shard(ids, i, n) for i in range(n)]
         assert set().union(*shards) == set(ids) and sum(map(len, shards)) == len(ids)
-        assert max(map(len, shards)) - min(map(len, shards)) <= 1  # round robin: even counts
+        assert max(map(len, shards)) - min(map(len, shards)) <= 1  # tests of no known time: even counts
         assert shards == [in_fork_shard(list(reversed(ids)), i, n) for i in range(n)]
     assert {i.split("::")[0] for i in in_fork_shard(ids, 0, 3)} == {f"tests/test_{f}.py" for f in "abc"}  # files spread
+
+
+def test_the_slow_fork_tests_go_to_different_shards():
+    from tests.conftest import DEFAULT_FORK_SECONDS, FORK_TEST_SECONDS, in_fork_shard
+
+    slow = sorted(FORK_TEST_SECONDS, key=FORK_TEST_SECONDS.get, reverse=True)
+    ids = [f"tests/{t}" for t in slow] + [f"tests/test_x.py::test_{k}" for k in range(40)]
+    shards = [in_fork_shard(ids, i, 5) for i in range(5)]
+    assert all(len({f"tests/{t}" for t in slow[:5]} & s) == 1 for s in shards)  # the five slowest: one per shard
+    times = [sum(FORK_TEST_SECONDS.get(t[6:], DEFAULT_FORK_SECONDS) for t in s) for s in shards]
+    assert max(times) - min(times) <= max(FORK_TEST_SECONDS.values()) / 4
+
+
+def test_every_known_fork_test_time_names_a_fork_test():
+    """A renamed test only falls back to the default time; this keeps the table from going stale unseen."""
+    import re
+
+    from tests.conftest import FORK_TEST_SECONDS
+
+    tests = Path(__file__).resolve().parent
+    for key in FORK_TEST_SECONDS:
+        file, name = key.split("::")
+        func = re.sub(r"\[.*\]$", "", name)
+        assert re.search(rf"@pytest\.mark\.fork\n(@.*\n)*def {func}\(", (tests / file).read_text()), key
 
 
 def test_a_bad_fork_shard_is_a_usage_error():

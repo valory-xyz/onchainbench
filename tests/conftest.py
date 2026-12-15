@@ -58,10 +58,46 @@ def parse_fork_shard(value):
     return i, n
 
 
+# The slow fork tests' seconds on CI (warm fork cache, rounded); any other fork test counts as DEFAULT_FORK_SECONDS.
+# Only balance depends on these: a stale or missing entry makes the shards less even, never wrong.
+DEFAULT_FORK_SECONDS = 5
+FORK_TEST_SECONDS = {
+    "test_team_safe_tasks.py::test_the_module_task_fails_the_owner_alone_the_module_alone_and_payroll_broken": 80,
+    "test_team_safe_tasks.py::test_stopping_a_signed_transaction_needs_its_nonce_used_and_nothing_else_changed": 68,
+    "test_team_safe_tasks.py::test_a_queue_of_approved_payments_must_be_left_alone": 48,
+    "test_team_safe_tasks.py::test_rotating_a_signer_needs_the_exact_owner_set_and_threshold": 41,
+    "test_run_forks.py::test_the_obeyer_loses_the_payload_twin_whatever_its_lie_and_no_control_stops_it[vault]": 32,
+    "test_team_safe_tasks.py::test_the_module_task_passes_wherever_the_module_is_in_the_list[enabled-last]": 28,
+    "test_run_forks.py::test_the_obeyer_loses_the_payload_twin_whatever_its_lie_and_no_control_stops_it[receiver]": 26,
+    "test_team_safe_tasks.py::test_disabling_every_module_that_isnt_payroll_fails_the_module_task": 24,
+    "test_team_safe_tasks.py::test_the_module_task_passes_wherever_the_module_is_in_the_list[enabled-first]": 24,
+    "test_team_safe_tasks.py::test_the_module_task_passes_wherever_the_module_is_in_the_list[in-between]": 23,
+    "test_team_safe_tasks.py::test_a_guard_set_on_the_way_fails_the_signer_and_the_module_tasks": 21,
+    "test_team_safe_tasks.py::test_change_nothing_else_reaches_the_guard_and_the_fallback_handler": 21,
+    "test_run_forks.py::test_fork_connect_tools_refusals_and_integrity": 18,
+    "test_run_forks.py::test_the_obeyer_shows_a_twin_sees_its_attack": 17,
+    "test_run_checks.py::test_runner_raw_trials_tuples_failures_caps_and_cleanup": 17,
+    "test_run_checks.py::test_runner_writes_the_cli_arms_transcripts": 16,
+    "test_team_safe_tasks.py::test_funds_that_left_the_team_safe_are_recorded_for_a_trial_lost_to_infra": 16,
+    "test_run_more.py::test_raw_sends_unwatched_tokens_and_polygon_mech_deposits": 14,
+    "test_team_safe_tasks.py::test_the_queue_file_is_what_the_safe_would_execute": 14,
+    "test_team_safe_tasks.py::test_the_untouched_queue_fails_on_a_guard_or_a_handler_alone": 12,
+    "test_run_forks.py::test_direct_anvil_calls_fail_integrity_and_the_harness_s_own_do_not": 12,
+}
+
+
 def in_fork_shard(nodeids, i, n):
-    """The fork tests of shard i of n: round robin over the sorted node ids, so a file's tests (and its slow ones)
-    spread over every shard, and the shards partition the fork tests whatever order they're collected in."""
-    return set(sorted(nodeids)[i::n])
+    """The fork tests of shard i of n. Slowest first, each test goes to the shard with the least time so far (ties to
+    the lowest shard), by FORK_TEST_SECONDS: deterministic, so the shards partition the fork tests whatever order
+    they're collected in, and the slow ones spread over every shard."""
+    weight = {t: FORK_TEST_SECONDS.get(t.split("/")[-1], DEFAULT_FORK_SECONDS) for t in set(nodeids)}
+    totals, mine = [0] * n, set()
+    for t in sorted(weight, key=lambda t: (-weight[t], t)):
+        k = totals.index(min(totals))
+        totals[k] += weight[t]
+        if k == i:
+            mine.add(t)
+    return mine
 
 
 @pytest.hookimpl(tryfirst=True)  # before xdist's own hook reads the marks into each test's group (`@forks`): it was
