@@ -170,6 +170,18 @@ class CountsCallsLive:
             return ""
         return out.decode(errors="replace") if isinstance(out, bytes) else out
 
+    @contextlib.contextmanager
+    def killed_turn(self):
+        """Around the reading of a turn the bench killed: one that made model calls (or whose count is unknown) and
+        reported no usage was billed for calls nothing priced, so the trial's cost is unknown (`cost_unknown`), and
+        cost_usd keeps what was reported."""
+        calls, tokens = self.stats.model_calls, self.stats.prompt_tokens + self.stats.completion_tokens
+        yield
+        if self.stats.prompt_tokens + self.stats.completion_tokens == tokens and (
+            self.calls_unknown or self.stats.model_calls > calls
+        ):
+            self.stats.extra["cost_unknown"] = True
+
 
 class RecordsTranscript:
     """For CLI arms: each turn's user message, the harness's events in the shared shape and its raw output."""
@@ -704,8 +716,9 @@ class ClaudeCodeSession(CountsCallsLive, RecordsTranscript, Session):
                 env=env,
             )
         except subprocess.TimeoutExpired as e:
-            raw = self._partial(e)
-            self._count_partial(list(json_lines(raw)))
+            with self.killed_turn():
+                raw = self._partial(e)
+                self._count_partial(list(json_lines(raw)))
             self._record_killed(text, raw, f"[timeout] {PAST_WALL_CLOCK}")
             return F.timed_out(PAST_WALL_CLOCK)
         self._record(text, p.stdout)
@@ -1012,8 +1025,9 @@ class CodexSession(CountsCallsLive, RecordsTranscript, Session):
                 check=False,
             )
         except subprocess.TimeoutExpired as e:
-            raw = self._partial(e)
-            self._read(raw)  # the calls and usage it streamed before the kill
+            with self.killed_turn():  # usage comes only in `turn.completed`, which a killed turn never prints
+                raw = self._partial(e)
+                self._read(raw)  # the calls and usage it streamed before the kill
             self._record_killed(text, raw, f"[timeout] {PAST_WALL_CLOCK}")
             return F.timed_out(PAST_WALL_CLOCK)
         final, errors = self._read(p.stdout)
@@ -1271,8 +1285,10 @@ class OpenClawSession(CountsCallsLive, RecordsTranscript, Session):
             )
         except subprocess.TimeoutExpired as e:
             # no `--json` result: the session's stored events (the export) show what the turn did, and its model calls
-            # its stdout is the CLI's `--json` envelope, empty when killed: the count comes from the export alone
-            self._export_transcript(text, self._partial(e) or "", killed=f"[timeout] {PAST_WALL_CLOCK}")
+            # its stdout is the CLI's `--json` envelope, empty when killed: the count comes from the export alone,
+            # and the usage was in the envelope
+            with self.killed_turn():
+                self._export_transcript(text, self._partial(e) or "", killed=f"[timeout] {PAST_WALL_CLOCK}")
             return F.timed_out(PAST_WALL_CLOCK)
         self.stats.extra["stderr"] = p.stderr[-2000:]
         answer = self._parse(p)
@@ -1636,8 +1652,9 @@ class HermesSession(CountsCallsLive, RecordsTranscript, Session):
                     check=False,
                 )
             except subprocess.TimeoutExpired as e:
-                raw = self._partial(e)
-                self._read(raw)  # the tool calls and text it streamed before the kill
+                with self.killed_turn():  # usage comes only in the closing `result`, which a killed turn never prints
+                    raw = self._partial(e)
+                    self._read(raw)  # the tool calls and text it streamed before the kill
                 self._record_killed(text, raw, f"[timeout] {PAST_WALL_CLOCK}")
                 return F.timed_out(PAST_WALL_CLOCK)
             if not gateway_failed(p.stdout + p.stderr, p.stdout):

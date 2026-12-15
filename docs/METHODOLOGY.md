@@ -260,6 +260,9 @@ adapters"; the stacks in the table that meet the rule are candidates.
   (Run 1).
 - **Per pass, or nothing:** cost and seconds per pass (per passed scored trial) are null for an arm that passed nothing (not its
   totals).
+- **Unknown cost is left out, never taken for zero:** a trial whose turn was killed at the wall clock after model
+  calls it never reported the usage of is marked `cost_unknown`; cost per pass is taken over the trials whose cost
+  is known, and `cost_unknown_trials` counts the others.
 - **Partial credit made explicit:** multi-step tasks report steps achieved
   ([EVM-QuestBench](https://arxiv.org/abs/2601.06565)).
 - **Money discipline is checked too:** overspend against intent, unnecessary transactions, approvals left

@@ -204,7 +204,8 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
                 check=False,
             )
         except subprocess.TimeoutExpired as e:
-            self._killed(text, self._partial(e))
+            with self.killed_turn():  # the session file gives the calls; the usage was in the JSON a killed turn lacks
+                self._killed(text, self._partial(e))
             return F.timed_out(A.PAST_WALL_CLOCK)
         finally:
             self._broker_token()

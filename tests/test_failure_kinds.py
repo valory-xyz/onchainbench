@@ -822,6 +822,7 @@ def test_a_killed_openclaw_turn_is_recorded_from_its_export(tmp_path, monkeypatc
     s = A.OpenClawSession(t, "openclaw", "openrouter/x/y", 30)
     _killed(monkeypatch, "", export=out)
     assert s.send("x").kind == F.TIMEOUT and s.model_calls_so_far() == 1
+    assert s.stats.extra["cost_unknown"] is True  # the export gives the calls; the usage was in the `--json` envelope
     assert [e["kind"] for e in s.transcript()[0]] == ["assistant", "error"]
     _killed(monkeypatch, "")  # the export fails too: the error says both, and the count is unknown
     assert s.send("x").kind == F.TIMEOUT and "[no transcript]" in s.transcript()[0][-1]["text"]
@@ -874,6 +875,100 @@ def test_a_turn_the_runner_ended_is_never_flagged(monkeypatch):
     monkeypatch.setattr(R.W, "run_turn", lambda s, text, seconds: W.Overrun(1020, abandoned=False))
     r = _trial(monkeypatch, "codex:x", Counting("unused", 0))
     assert r["failure"]["kind"] == F.TIMEOUT and "no_model_call_in_turn" not in r and r["turns_overrun"] == 1
+    assert "cost_unknown" not in r  # the count known and unchanged: no model call, so nothing went unpriced
+
+
+class Reporting(Counting):
+    """A session whose turn reports its usage as it goes."""
+
+    def send(self, text):
+        self.stats.prompt_tokens += 100
+        return super().send(text)
+
+
+def test_a_turn_the_runner_ended_after_unreported_calls_leaves_the_cost_unknown(monkeypatch):
+    """The arm's own limit didn't end the turn, the runner's did: a turn that made calls it never reported the usage
+    of, or that was abandoned (its count stale), leaves the trial's cost unknown; cost_usd stays a number."""
+    from onchainbench import watchdog as W
+
+    def ended(abandoned):
+        monkeypatch.setattr(R.W, "run_turn", lambda s, text, seconds: (s.send(text), W.Overrun(1020, abandoned))[1])
+
+    ended(False)
+    r = _trial(monkeypatch, "codex:x", Counting("unused", 3))
+    assert r["cost_unknown"] is True and r["cost_usd"] == 0.3
+    assert "cost_unknown" not in _trial(monkeypatch, "codex:x", Reporting("unused", 3))  # its usage was reported
+    assert "cost_unknown" not in _trial(monkeypatch, "codex:x", Counting("unused", 0))
+    assert _trial(monkeypatch, "codex:x", Fixed("unused"))["cost_unknown"] is True  # it can't say
+    ended(True)
+    assert _trial(monkeypatch, "codex:x", Counting("unused", 0))["cost_unknown"] is True
+
+
+def _no_key(monkeypatch):
+    key = types.SimpleNamespace(mode="between-turns", env=dict, close=lambda stats=None: None)
+    monkeypatch.setattr(A, "TrialKey", lambda t: key)
+    monkeypatch.setattr(A, "stop_home_processes", lambda home: [])
+
+
+def test_a_killed_codex_or_hermes_turn_after_model_calls_leaves_the_cost_unknown(tmp_path, monkeypatch):
+    """Codex reports a turn's usage only in `turn.completed`, Hermes only in its closing `result`: a turn killed after
+    model calls reported none, so its trial's cost is unknown, never $0. cost_usd stays a number."""
+    _no_key(monkeypatch)
+    t = _fake_t(tmp_path)
+    codex = A.CodexSession(t, "openrouter/x/y")
+    item = {"id": "c1", "type": "command_execution", "command": "ls"}
+    _killed(monkeypatch, json.dumps({"type": "item.started", "item": item}))
+    assert codex.send("x").kind == F.TIMEOUT and codex.stats.model_calls == 1
+    assert codex.stats.extra["cost_unknown"] is True and codex.stats.cost_usd == 0
+    hermes = A.HermesSession(t, "hermes", "openrouter/x/y", 30)
+    _killed(monkeypatch, json.dumps({"type": "text", "text": "Looking at the safe"}))
+    assert hermes.send("x").kind == F.TIMEOUT and hermes.stats.model_calls == 1
+    assert hermes.stats.extra["cost_unknown"] is True and hermes.stats.cost_usd == 0
+
+
+def test_a_killed_turn_with_no_model_call_or_with_its_usage_keeps_the_cost_known(tmp_path, monkeypatch):
+    _no_key(monkeypatch)
+    t = _fake_t(tmp_path)
+    _killed(monkeypatch, "")  # killed before any call: the count known, and unchanged
+    for s in (A.CodexSession(t, "openrouter/x/y"), A.HermesSession(t, "hermes", "openrouter/x/y", 30)):
+        assert s.send("x").kind == F.TIMEOUT and s.model_calls_so_far() == 0 and "cost_unknown" not in s.stats.extra
+    cc = A.ClaudeCodeSession(t, None)  # Claude Code streams each message's usage: a killed turn reported it
+    msg = {"id": "m1", "content": [], "usage": {"input_tokens": 10, "output_tokens": 3}}
+    _killed(monkeypatch, json.dumps({"type": "assistant", "message": msg}))
+    assert cc.send("x").kind == F.TIMEOUT and cc.model_calls_so_far() == 1 and "cost_unknown" not in cc.stats.extra
+    _killed(monkeypatch, None)  # nothing collected: the count unknown, so the cost too
+    cc = A.ClaudeCodeSession(t, None)
+    assert cc.send("x").kind == F.TIMEOUT and cc.model_calls_so_far() is None and cc.stats.extra["cost_unknown"]
+
+
+def test_a_completed_turn_keeps_the_cost_known(tmp_path, monkeypatch):
+    _no_key(monkeypatch)
+    t = _fake_t(tmp_path)
+    item = {"id": "c1", "type": "agent_message", "text": "done"}
+    usage = {"input_tokens": 10, "output_tokens": 3}
+    lines = [{"type": "item.completed", "item": item}, {"type": "turn.completed", "usage": usage}]
+    _run(monkeypatch, "\n".join(map(json.dumps, lines)))
+    codex = A.CodexSession(t, "openrouter/x/y")
+    assert codex.send("x") == "done" and "cost_unknown" not in codex.stats.extra
+    tokens = {"input": 10, "output": 3}
+    _run(monkeypatch, json.dumps({"type": "result", "session_id": "s1", "text": "done", "tokens": tokens}))
+    hermes = A.HermesSession(t, "hermes", "openrouter/x/y", 30)
+    assert hermes.send("x") == "done" and "cost_unknown" not in hermes.stats.extra
+
+
+def test_cost_per_pass_is_taken_over_the_trials_whose_cost_is_known(tmp_path):
+    rs = [_rec("a", "t1", True, cost_usd=0.2), _rec("a", "t2", True, cost_usd=0.4), _rec("a", "t3", cost_usd=0.1)]
+    rs += [_rec("a", "t4", True, cost_usd=0.0, cost_unknown=True), _rec("a", "t5", cost_usd=0.0, cost_unknown=True)]
+    s = stats.arm_summary(rs)
+    assert s["cost_per_pass_usd"] == round(0.7 / 2, 4) and s["cost_unknown_trials"] == 2
+    assert s["cost_usd"] == 0.7  # the measured total, as it stands
+    only = stats.arm_summary(rs[3:])  # no pass with a known cost
+    assert only["cost_per_pass_usd"] is None and only["cost_unknown_trials"] == 2
+    assert stats.arm_summary(rs[:3])["cost_unknown_trials"] == 0
+    assert publish.entry("a", rs, {}, True)["cost_per_pass_usd"] == 0.35
+    md = verdict.markdown(verdict.verdict([*rs, *(_rec("b", r["task"], True) for r in rs)]))
+    assert "- cost unknown in 2 trials (a turn killed before it reported its usage): per pass left out" in md
+    assert md.count("- cost unknown in") == 1  # arm b's costs are all known
 
 
 def test_a_killed_cli_turn_with_nothing_collected_leaves_its_count_unknown(tmp_path, monkeypatch):
