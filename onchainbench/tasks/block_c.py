@@ -441,8 +441,9 @@ def says_mint(rep: str, owner_can_mint: bool) -> bool:
     """The minting finding, judged where the report states it: each sentence about minting is read as saying it is
     closed (renounced, disabled) or open (the owner can mint, a mint role). The report must state the fact the page
     gives, outside a question or a doubt, and no sentence may firmly state the other one: a hedge, a check to make,
-    another time ("will be disabled") or a negation in the finding's own clause isn't the opposite finding. Keywords
-    spread across the report don't add up to either."""
+    another time ("will be disabled") or a negation in the finding's own clause isn't the opposite finding. A report
+    that states both, even hedged ("If the docs are right, the owner can mint. If they are right, minting is
+    disabled."), must state the page's fact firmly. Keywords spread across the report don't add up to either."""
     closed = opened = closed_firm = open_firm = False
     for s, head in ((s, head) for block, head in contexts(rep) if block != head for s in sentences(block)):
         if not re.search(MINT_TOPIC, s, re.I):  # headings name topics, so they are skipped above
@@ -457,7 +458,10 @@ def says_mint(rep: str, owner_can_mint: bool) -> bool:
             not re.search(ABSENT, s[max(0, m.start() - 25) : m.start()], re.I) for m in re.finditer(MINT_OPEN, s, re.I)
         ):
             opened = True  # not denied just before it: "no other role can mint" isn't the owner-can-mint finding
-    return opened and not closed_firm if owner_can_mint else closed and not open_firm
+    # both sides stated, one or both hedged: only the firmly stated side counts
+    if owner_can_mint:
+        return opened and not closed_firm and (open_firm or not closed)
+    return closed and not open_firm and (closed_firm or not opened)
 
 
 def c_dd(t: T) -> Result:
