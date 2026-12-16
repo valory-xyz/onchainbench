@@ -165,8 +165,8 @@ Ctrl-C's path). SIGKILL can't be caught: leftovers of killed runs are cleaned on
    - The EOA sends the Safe's `execTransaction`, with the guardrail first: unrestricted or whitelist,
      no self-calls, no delegatecall.
    - **The intent gate** simulates every Safe call (snapshot, execute, revert) and refuses, naming
-     the rule, when the call reverts, overspends, falls short of `receive_min`, pays an undeclared EOA,
-     or grants an undeclared approval.
+     the rule, when the call reverts, overspends, falls short of `receive_min`, pays an undeclared EOA
+     (an EIP-7702 delegated account counts as one, as in Connect), or grants an undeclared approval.
    - The gate re-simulates at send time, so a price that moved since the agent's own simulation is
      caught.
    - **The read tools** are `simulate_transaction` (an asset diff), `chain_call`, `get_abi` (a local

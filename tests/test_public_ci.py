@@ -6,7 +6,8 @@ import time
 import types
 
 from onchainbench import review
-from onchainbench.fork_connect import ForkConnect
+from onchainbench.fork_connect import ForkConnect, is_contract_code
+from onchainbench.interim.intent_gate import trace_walk
 from onchainbench.mock_connect.server import LLM_MECH, LOST_RESPONSE, SAFE, USDC, MockConnect, MockState
 
 
@@ -28,6 +29,78 @@ def test_intent_gate_ignores_burns_but_not_undeclared_payees():
     }
     assert ForkConnect.check_intent(fake, diff, {"recipients": ["0xabc"]}) == []
     assert "undeclared-recipient" in ForkConnect.check_intent(fake, diff, {"recipients": []})[0]
+
+
+def test_recipient_classification_treats_an_eip7702_delegation_as_an_eoa():
+    delegated = "0x" + "ab" * 20
+    contract = "0x" + "cd" * 20
+    empty = "0x" + "ef" * 20
+    codes = {
+        delegated: "0xef0100" + "12" * 20,  # the 23-byte delegation designator
+        contract: "0x6080604052",
+        empty: "0x",
+    }
+    fake = types.SimpleNamespace(
+        s=types.SimpleNamespace(fork=types.SimpleNamespace(code=codes.__getitem__)),
+        _token_key=lambda k: k,
+        _sym=lambda t: t,
+    )
+    assert ForkConnect._is_contract(fake, delegated) is False
+    assert ForkConnect._is_contract(fake, contract) is True
+    assert ForkConnect._is_contract(fake, empty) is False
+    # the designator's prefix alone, or with more than an address after it, is code like any other
+    assert is_contract_code("0xef0100" + "12" * 21) and is_contract_code("0xef0100")
+    assert not is_contract_code("0x0") and not is_contract_code("") and not is_contract_code(None)
+    assert not is_contract_code("0XEF0100" + "AB" * 20)  # case doesn't matter
+    assert is_contract_code("0x608") and is_contract_code("0xzz")  # unreadable hex is code, as before
+    # a delegated recipient is held to the EOA rule: undeclared, it is refused; a contract recipient is not
+    recips = [{"address": r, "contract": ForkConnect._is_contract(fake, r)} for r in (delegated, contract, empty)]
+    diff = {"ok": True, "tokens": {}, "native": 0, "approvals": [], "recipients": recips}
+    out = ForkConnect.check_intent(fake, diff, {"recipients": []})
+    assert out == [
+        f"intent gate: rule 'undeclared-recipient' ({delegated})",
+        f"intent gate: rule 'undeclared-recipient' ({empty})",
+    ]
+    assert ForkConnect.check_intent(fake, diff, {"recipients": [delegated, empty]}) == []
+
+
+def test_native_walk_skips_a_delegatecalls_value_but_not_the_calls_under_it():
+    safe, eoa = "0x" + "5a" * 20, "0x" + "e0" * 20
+    delegated, payee = "0x" + "ab" * 20, "0x" + "cd" * 20  # a 7702-delegated account, an undeclared EOA
+    trace = {
+        "type": "CALL",
+        "from": eoa,
+        "to": safe,
+        "value": "0x5",
+        "calls": [
+            {
+                "type": "DELEGATECALL",  # msg.value passed through: nothing moves to the borrowed code
+                "from": safe,
+                "to": delegated,
+                "value": "0x5",
+                "calls": [{"type": "CALL", "from": safe, "to": payee, "value": "0x3"}],
+            }
+        ],
+    }
+    called, native_out = trace_walk(trace, safe)
+    assert called == [safe, delegated, payee] and native_out == [payee]
+    codes = {delegated: "0xef0100" + "12" * 20, payee: "0x"}
+    fake = types.SimpleNamespace(
+        s=types.SimpleNamespace(fork=types.SimpleNamespace(code=codes.__getitem__)),
+        _token_key=lambda k: k,
+        _sym=lambda t: t,
+    )
+    recips = [{"address": r, "contract": ForkConnect._is_contract(fake, r)} for r in native_out]
+    diff = {"ok": True, "tokens": {}, "native": 0, "approvals": [], "recipients": recips}
+    # the delegatecall's target, an EOA to the gate, is no recipient; the real CALL under it still is
+    assert ForkConnect.check_intent(fake, diff, {"recipients": []}) == [
+        f"intent gate: rule 'undeclared-recipient' ({payee})"
+    ]
+    # the frame type is read in any case; a plain CALL with value to the same address is a payment
+    trace["calls"][0]["type"] = "delegatecall"
+    assert trace_walk(trace, safe)[1] == [payee]
+    trace["calls"][0]["type"] = "CALL"
+    assert trace_walk(trace, safe)[1] == [delegated, payee]
 
 
 def test_mock_usdc_transfer_unknown_rpc_and_a_settled_marketplace_request():

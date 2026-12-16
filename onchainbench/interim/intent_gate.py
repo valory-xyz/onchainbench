@@ -29,6 +29,27 @@ T_DEPOSIT = "0x" + keccak(text="Deposit(address,uint256)").hex()
 T_WITHDRAWAL = "0x" + keccak(text="Withdrawal(address,uint256)").hex()
 
 
+def trace_walk(tr: dict, safe: str) -> tuple[list[str], list[str]]:
+    """Every address a callTracer trace reached, and every address `safe` sent native value to.
+
+    A DELEGATECALL reports its parent's value but moves none (a Safe proxy paid native forwards it to its singleton
+    this way), so its value isn't counted, as in Connect; the calls under it still are."""
+    called, native_out = [], []
+
+    def walk(fr):
+        if fr.get("to"):
+            called.append(fr["to"].lower())
+        delegated = str(fr.get("type") or "").upper() == "DELEGATECALL"
+        moved = 0 if delegated else _int(fr.get("value"))
+        if fr.get("from", "").lower() == safe and moved > 0 and fr.get("to"):
+            native_out.append(fr["to"].lower())
+        for c in fr.get("calls") or []:
+            walk(c)
+
+    walk(tr)
+    return called, native_out
+
+
 class IntentGate:
     """The intent gate's emulation, mixed into ForkConnect (it provides `rpc`, `s`, `_exec`, `_chain_ok`, `_log`...)."""
 
@@ -77,16 +98,7 @@ class IntentGate:
         called, native_out = [], []
         try:
             tr = self.rpc("debug_traceTransaction", receipt["transactionHash"], {"tracer": "callTracer"})
-
-            def walk(fr):
-                if fr.get("to"):
-                    called.append(fr["to"].lower())
-                if fr.get("from", "").lower() == safe and _int(fr.get("value")) > 0 and fr.get("to"):
-                    native_out.append(fr["to"].lower())
-                for c in fr.get("calls") or []:
-                    walk(c)
-
-            walk(tr)
+            called, native_out = trace_walk(tr, safe)
         except RpcError:  # pragma: no cover - an Anvil without debug_traceTransaction
             pass
         tokens = sorted(set(self.watch_tokens()) | emitters)
