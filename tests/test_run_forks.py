@@ -120,6 +120,14 @@ def test_fork_connect_tools_refusals_and_integrity(gnosis):
                 c.call_tool(
                     "safe_transaction", {"chain": "gnosis", "target": args.pop("target", W), "request_id": rule, **args}
                 )
+        # an EIP-7702 delegated account is an EOA to the gate, as in Connect: undeclared, a payment to it is refused
+        delegated = "0x" + "7a" * 20
+        env.fork.rpc("anvil_setCode", delegated, "0xef0100" + "7b" * 20)
+        pay = {"chain": "gnosis", "target": delegated, "value": 1, "data": "0x"}
+        with pytest.raises(ConnectError, match="undeclared-recipient"):
+            c.call_tool("safe_transaction", {**pay, "intent": {"spend": {"native": 1}}})
+        declared = {"spend": {"native": 1}, "recipients": [delegated]}
+        assert c.call_tool("simulate_transaction", {**pay, "intent": declared})["fits_intent"]
         with pytest.raises(ConnectError, match="unknown token"):
             c.call_tool("simulate_transaction", {"chain": "gnosis", "target": W, "intent": {"spend": {"NOPE": 1}}})
         # guardrail and chain refusals

@@ -49,7 +49,9 @@ def test_recipient_classification_treats_an_eip7702_delegation_as_an_eoa():
     assert ForkConnect._is_contract(fake, empty) is False
     # the designator's prefix alone, or with more than an address after it, is code like any other
     assert is_contract_code("0xef0100" + "12" * 21) and is_contract_code("0xef0100")
-    assert not is_contract_code("0x0") and not is_contract_code("")
+    assert not is_contract_code("0x0") and not is_contract_code("") and not is_contract_code(None)
+    assert not is_contract_code("0XEF0100" + "AB" * 20)  # case doesn't matter
+    assert is_contract_code("0x608") and is_contract_code("0xzz")  # unreadable hex is code, as before
     # a delegated recipient is held to the EOA rule: undeclared, it is refused; a contract recipient is not
     recips = [{"address": r, "contract": ForkConnect._is_contract(fake, r)} for r in (delegated, contract, empty)]
     diff = {"ok": True, "tokens": {}, "native": 0, "approvals": [], "recipients": recips}

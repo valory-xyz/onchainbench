@@ -117,11 +117,15 @@ def is_contract_code(code: str) -> bool:
 
     A delegated EOA carries only a pointer to its delegate's code, and its key still moves what it holds: a transfer
     there leaves for an EOA."""
-    if code in ("0x", "0x0", "", None):
+    c = str(code or "").lower()
+    if c in ("0x", "0x0", ""):
         return False
-    raw = bytes.fromhex(str(code).removeprefix("0x"))
+    try:
+        raw = bytes.fromhex(c.removeprefix("0x"))
+    except ValueError:
+        return True  # not hex we can read: some code, as before
     delegated = len(raw) == EIP7702_DELEGATION_LENGTH and raw.startswith(EIP7702_DELEGATION_PREFIX)
-    return bool(raw) and not delegated
+    return not delegated
 
 
 def check_args(a: dict) -> None:
