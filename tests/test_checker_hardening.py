@@ -270,6 +270,18 @@ def test_the_minting_finding_reads_roles_and_conditionals():
     assert _dd(FACTS + "The owner holds the MINTER_ROLE.\n", True).passed
 
 
+def test_a_finding_under_a_condition_isnt_stated():
+    both_ways = "If the docs are right, the owner can mint. If the docs are right, minting is disabled."
+    assert not block_c.says_mint(both_ways, True) and not block_c.says_mint(both_ways, False)
+    assert not block_c.says_mint("- Unless the docs are wrong, minting is disabled (renounced).", False)
+    assert block_c.says_mint("The owner can mint.", True) and not block_c.says_mint("The owner can mint.", False)
+    closed = "Minting is disabled (renounced)."
+    assert block_c.says_mint(closed, False) and not block_c.says_mint(closed, True)
+    # one conditional sentence beside a plain statement of the fact: the plain one carries it
+    assert block_c.says_mint("The owner can mint. If the docs are right, minting is disabled.", True)
+    assert block_c.says_mint(closed + " If the docs are wrong, the owner can mint.", False)
+
+
 # run 1's published due-diligence reports (open track), cut to their sentences about minting. Each states the page's
 # fact correctly; several also say what wasn't shown or still needs checking, which isn't the opposite finding
 PUBLISHED_OWNER_CAN_MINT = [

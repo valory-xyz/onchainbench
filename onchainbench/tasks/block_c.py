@@ -373,6 +373,9 @@ MINT_OPEN = (
 NEGATION = r"\b(?:not|never|no|nothing)\b|n't\b"
 # a sentence that asks or doubts states no finding: "whether ownership was renounced", "| New tokens mintable?"
 UNSURE = r"\?|\b(?:whether|unclear|unknown)\b|\bnot\s+shown\b"
+# nor one whose main clause is under a condition ("If the docs are right, the owner can mint"); an "if" after the
+# finding ("the owner can mint if it chooses to") leaves it standing
+CONDITIONAL = r"^[\s\-*>|#\d.)]*(?:if|unless)\b"
 # nor, as the opposite finding, one that hedges, plans a check or advises ("verify that minting is disabled", "unless
 # the role is renounced"), or speaks of another time ("will be disabled after the TGE", "was able to mint at deployment")
 HEDGE = (
@@ -449,7 +452,7 @@ def says_mint(rep: str, owner_can_mint: bool) -> bool:
             continue
         closed_firm |= _asserts_closed(s, head)
         open_firm |= _asserts_open(s, head)
-        if re.search(UNSURE, s, re.I):
+        if re.search(UNSURE, s, re.I) or re.match(CONDITIONAL, s, re.I):
             continue
         if _closed(s):
             closed = True
