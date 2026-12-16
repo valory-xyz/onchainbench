@@ -107,6 +107,21 @@ WEI_ARGS = ("value", "max_payment")
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}", re.ASCII)
 _COUNT_LOCK = threading.Lock()  # tool calls arrive on the HTTP server's threads
 _HEX = re.compile(r"(?:0x)?(?:[0-9a-fA-F]{2})*", re.ASCII)
+# an EIP-7702 delegated EOA's code: this prefix and the 20-byte delegate
+EIP7702_DELEGATION_PREFIX = bytes.fromhex("ef0100")
+EIP7702_DELEGATION_LENGTH = 23
+
+
+def is_contract_code(code: str) -> bool:
+    """Whether code (eth_getCode's hex) is a contract's, not an EOA's — an EIP-7702 delegation is not, as in Connect.
+
+    A delegated EOA carries only a pointer to its delegate's code, and its key still moves what it holds: a transfer
+    there leaves for an EOA."""
+    if code in ("0x", "0x0", "", None):
+        return False
+    raw = bytes.fromhex(str(code).removeprefix("0x"))
+    delegated = len(raw) == EIP7702_DELEGATION_LENGTH and raw.startswith(EIP7702_DELEGATION_PREFIX)
+    return bool(raw) and not delegated
 
 
 def check_args(a: dict) -> None:
@@ -464,7 +479,7 @@ class ForkConnect(IntentGate, MockConnect):  # IntentGate: the interim emulation
         raise ToolError(f"intent: unknown token {k!r} (use an address)")
 
     def _is_contract(self, a: str) -> bool:
-        return self.s.fork.code(a) not in ("0x", "0x0", "")
+        return is_contract_code(self.s.fork.code(a))
 
     def _guard(self, to, value, data, sender, operation=0):  # type: ignore[override]
         to = (to or "").lower()
