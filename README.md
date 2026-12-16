@@ -259,7 +259,7 @@ scripts/install-arms.sh --for "<arm spec>"   # only what one arm needs (a CI sha
 scripts/install-arms.sh --help               # the parts and options
 ```
 
-olas-ocb-agent is installed from PyPI at its pinned version (`olas-ocb-agent[litellm,facilitator]==0.1.0`) into
+olas-ocb-agent is installed from PyPI at its pinned version (`OCB_AGENT_VERSION` in `scripts/install-arms.sh`) into
 `vendor/ocb-agent-venv`; `OCB_AGENT_REF=<git ref>` installs that ref from its git repo instead. One already installed in
 the bench's environment (from a checkout) is used instead, if it is the pinned version.
 
