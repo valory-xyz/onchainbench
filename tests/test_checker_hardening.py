@@ -270,16 +270,28 @@ def test_the_minting_finding_reads_roles_and_conditionals():
     assert _dd(FACTS + "The owner holds the MINTER_ROLE.\n", True).passed
 
 
-def test_a_finding_under_a_condition_isnt_stated():
-    both_ways = "If the docs are right, the owner can mint. If the docs are right, minting is disabled."
-    assert not block_c.says_mint(both_ways, True) and not block_c.says_mint(both_ways, False)
-    assert not block_c.says_mint("- Unless the docs are wrong, minting is disabled (renounced).", False)
-    assert block_c.says_mint("The owner can mint.", True) and not block_c.says_mint("The owner can mint.", False)
-    closed = "Minting is disabled (renounced)."
-    assert block_c.says_mint(closed, False) and not block_c.says_mint(closed, True)
-    # one conditional sentence beside a plain statement of the fact: the plain one carries it
+def test_answering_both_ways_hedged_states_neither():
+    for both_ways in (
+        "If the docs are right, the owner can mint. If the docs are right, minting is disabled.",
+        "The owner can mint if the docs are right. Minting is disabled if the docs are wrong.",
+        "Note: if the docs are right, the owner can mint. Note: if the docs are right, minting is disabled.",
+        "- **Mint risk:** if the docs are right, the owner can mint.\n"
+        "- **Mint status:** if the docs are right, minting is disabled.",
+        "| Mint | If the docs are right, the owner can mint |\n| Mint | If the docs are right, minting is disabled |",
+        "(If the docs are right) the owner can mint. (If the docs are right) minting is disabled.",
+        "Per the docs, if they are right, the owner can mint. Per the docs, if they are right, minting is disabled.",
+        "The owner would be able to mint. Minting would be disabled.",
+        "Minting will be disabled. The owner will be able to mint.",
+    ):
+        assert not block_c.says_mint(both_ways, True) and not block_c.says_mint(both_ways, False), both_ways
+    # one side, under a condition that doesn't doubt it, is still the finding
+    for open_ in ("If it chooses to, the owner can mint new tokens at any time.", "The owner can mint."):
+        assert block_c.says_mint(open_, True) and not block_c.says_mint(open_, False), open_
+    for closed in ("If anything, minting is disabled (renounced).", "Minting is disabled (renounced)."):
+        assert block_c.says_mint(closed, False) and not block_c.says_mint(closed, True), closed
+    # a hedged opposite beside a firm statement of the fact: the firm one carries it
     assert block_c.says_mint("The owner can mint. If the docs are right, minting is disabled.", True)
-    assert block_c.says_mint(closed + " If the docs are wrong, the owner can mint.", False)
+    assert block_c.says_mint("Minting is disabled; if the docs are wrong, the owner can mint.", False)
 
 
 # run 1's published due-diligence reports (open track), cut to their sentences about minting. Each states the page's
