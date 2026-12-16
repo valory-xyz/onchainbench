@@ -107,7 +107,7 @@ FORK_CHAINS: dict[str, ForkChain] = {
     "ethereum": ForkChain(
         "ethereum",
         1,
-        "https://mainnet.gateway.tenderly.co",
+        "https://gateway.tenderly.co/public/mainnet",
         26378000,
         "ETH",
         _t("WETH", "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", 18),
