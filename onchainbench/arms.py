@@ -291,7 +291,7 @@ PACKAGE_CLIS = {
 }
 # The CLIs a run must find at exactly their pinned version (scripts/install-arms.sh installs it): an older or newer
 # olas-ocb-agent found first would otherwise run silently
-OCB_AGENT_VERSION = "0.1.0"
+OCB_AGENT_VERSION = "0.1.2"
 PINNED_VERSIONS = {"olas-ocb-agent": OCB_AGENT_VERSION, "olas-ocb-agent-mech": OCB_AGENT_VERSION}
 
 

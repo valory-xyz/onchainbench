@@ -118,7 +118,7 @@ fi
 # installs that ref from the agent's git repo instead (a published run's config.json records the agent's digest). One
 # already installed in the bench's environment (a checkout, as the GitHub runs install it) is used instead, if it is
 # the pinned version.
-OCB_AGENT_VERSION=0.1.0
+OCB_AGENT_VERSION=0.1.2
 if [ -n "$OCB_AGENT_REF" ]; then
   OCB_AGENT="olas-ocb-agent[litellm,facilitator] @ git+https://github.com/valory-xyz/olas-ocb-agent@$OCB_AGENT_REF"
 else
