@@ -79,7 +79,7 @@ def broker_for(t) -> tuple[str, str]:
     """The bench's broker in front of fork-connect, in auto mode with the eval caps (none: every arm runs uncapped);
     returns (url, the broker's own token). Its policy comes from the same constructor as a Connect session's."""
     from onchainbench.arms import EVAL_CAPS
-    from onchainbench.connect.session import start_broker
+    from onchainbench.harness.session import start_broker
 
     m = t.fc.mcp_json()["mcpServers"]["pearl-connect"]
     b = start_broker(m["url"], m["headers"]["Authorization"].split()[1], EVAL_CAPS)

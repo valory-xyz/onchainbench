@@ -337,14 +337,14 @@ def _grant_fd(fd: int, st: os.stat_result, uid: int, me: int) -> None:
 
 
 # What every agent process may inherit from the runner's environment, the same for every arm: the shell's basics
-# (connect/shell.py's allowlist), locales, certificates and the proxy settings. Anything else the runner has (CI
+# (harness/shell.py's allowlist), locales, certificates and the proxy settings. Anything else the runner has (CI
 # variables that name the arm or the model, ACTIONS_*, keys) stays out, unless the arm passes it on purpose: a
 # value it set itself, or a variable it declared (declare(), e.g. the model key its CLI calls the model with).
 AGENT_ENV_EXTRA = frozenset({"SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "ALL_PROXY", "all_proxy"})
 
 
 def env_allowed(name: str) -> bool:
-    from onchainbench.connect.shell import ENV_ALLOW
+    from onchainbench.harness.shell import ENV_ALLOW
 
     return name in ENV_ALLOW or name in AGENT_ENV_EXTRA or name.startswith("LC_")
 
@@ -617,7 +617,7 @@ class Agent:
         return helper_argv(spec), kw, spec
 
     def signal_tree(self, pid: int, sig: int) -> None:
-        from onchainbench.connect.shell import _descendants
+        from onchainbench.harness.shell import _descendants
 
         if kids := _descendants(pid):
             with contextlib.suppress(Exception):
@@ -831,7 +831,7 @@ def probe(slot: Slot) -> list[str]:
 def shim_readable(agent: Agent) -> list[str]:
     """The stand-in .mcp.json a Connect session writes into the agent's directory mid-turn (mode 0600, the harness's)
     must be readable by the slot, as `pearl` reads it from there."""
-    from onchainbench.connect.workspace import write_file
+    from onchainbench.harness.workspace import write_file
 
     d = agent.root / "agent"
     d.mkdir(exist_ok=True)

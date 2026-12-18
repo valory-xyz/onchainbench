@@ -31,8 +31,8 @@ from onchainbench import arms as A
 from onchainbench import failures as F
 from onchainbench import transcript
 from onchainbench.arms import Session, Stats
-from onchainbench.connect.workspace import AGENT_SUBDIR
 from onchainbench.env import SKILL
+from onchainbench.harness.workspace import AGENT_SUBDIR
 from onchainbench.tasks.base import T
 
 MODEL_BUDGET_USD = 1.0  # marketplace model calls per trial (block D needs more than the agent's $0.05 default)

@@ -15,11 +15,11 @@ import pytest
 from onchainbench import arms as A
 from onchainbench import fork_connect, live_web, metrics
 from onchainbench import run as R
-from onchainbench.connect.broker import KILLED, Broker
-from onchainbench.connect.connect_client import ConnectError
-from onchainbench.connect.policy import Policy, SessionCaps
 from onchainbench.env import WEB_NOTE, make_workspace
 from onchainbench.fork_util import _int
+from onchainbench.harness.broker import KILLED, Broker
+from onchainbench.harness.connect_client import ConnectError
+from onchainbench.harness.policy import Policy, SessionCaps
 from onchainbench.mock_connect.server import MockConnect, MockState
 from onchainbench.run import preflight_call as real_preflight_call  # before conftest mocks it
 
@@ -490,7 +490,7 @@ def test_a_call_queued_behind_a_slow_send_is_not_sent_after_the_kill():
 
 
 def test_the_shell_passes_the_brokers_kill_note_to_the_agent(tmp_path):
-    from onchainbench.connect.shell import PersistentShell
+    from onchainbench.harness.shell import PersistentShell
 
     sh = PersistentShell(cwd=str(tmp_path), env=dict(os.environ), timeout=1)
     sh.on_kill = lambda: "broker: already sent: A"

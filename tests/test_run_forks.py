@@ -15,11 +15,11 @@ import pytest
 
 from onchainbench import arms as A
 from onchainbench import run as R
-from onchainbench.connect.connect_client import ConnectClient, ConnectError
 from onchainbench.env import ChainEnv, Envs
 from onchainbench.evm import calldata, checksum
 from onchainbench.fork_connect import DEAR_MECH, PRED_MECH
 from onchainbench.forks import exec_calldata
+from onchainbench.harness.connect_client import ConnectClient, ConnectError
 from onchainbench.mock_connect.server import Timeoutish, ToolError
 
 REAL_HARNESS_PREFLIGHT = R.harness_preflight  # conftest stubs it for every test

@@ -519,7 +519,7 @@ def test_unknown_arm_kinds():
 def test_arm_specs_and_scripted_sessions(monkeypatch, tmp_path):
     """The scripted arms play their steps on the bench's own Connect session, as the agent loop did."""
     from onchainbench import scripted
-    from onchainbench.connect.policy import Policy
+    from onchainbench.harness.policy import Policy
 
     assert A.parse_arm("olas-ocb-agent:openrouter/x?provider=y|nogate|whitelist") == (
         "olas-ocb-agent",

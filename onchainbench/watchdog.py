@@ -114,7 +114,7 @@ def interrupt_all() -> int:
 def interrupt(session, procs: list) -> None:
     """Kill what a turn started: the agent user's processes under isolation (the session knows its user), and the
     process trees started from the turn's thread."""
-    from onchainbench.connect.shell import _kill_tree
+    from onchainbench.harness.shell import _kill_tree
 
     kill = getattr(session, "kill_agent_processes", None)
     if callable(kill):

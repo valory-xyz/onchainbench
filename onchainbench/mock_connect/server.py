@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from onchainbench.connect.chains import NATIVE, OLAS_EVM_CHAINS
+from onchainbench.harness.chains import NATIVE, OLAS_EVM_CHAINS
 
 CHAIN = "gnosis"  # the default chain; MockState(chain=...) runs the mock as any chain the bench covers
 SAFE = "0x5afe5afe5afe5afe5afe5afe5afe5afe5afe0001"

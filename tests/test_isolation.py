@@ -554,7 +554,7 @@ def test_kill_pids_and_signal_tree(monkeypatch, helper_calls):
     I.kill_pids([])
     I.kill_pids([5, "6"])
     assert helper_calls == [{"op": "kill", "pids": [5, 6], "uids": [4242], "sig": 9}]
-    from onchainbench.connect import shell
+    from onchainbench.harness import shell
 
     agent = I.Agent(SLOT, Path("/nonexistent"))
     monkeypatch.setattr(shell, "_descendants", lambda pid: [pid + 1] if pid else [])
@@ -564,7 +564,7 @@ def test_kill_pids_and_signal_tree(monkeypatch, helper_calls):
 
 
 def test_shell_kills_what_it_may_not_signal_through_the_helper(monkeypatch):
-    from onchainbench.connect import shell
+    from onchainbench.harness import shell
 
     denied = []
     monkeypatch.setattr(shell, "_descendants", lambda pid: [pid + 1, pid + 2])
@@ -1010,7 +1010,7 @@ def test_a_file_written_for_the_arm_mid_turn_is_readable_by_the_slot(xattrs, tmp
     """smoke-matrix-2: an arm that opens its Connect session inside its turn wrote its stand-in .mcp.json (0600,
     the harness's) after the turn's grant, and the chmod had emptied the slot's mask: every `pearl` call from
     its directory failed. The rule for every arm: what the harness writes for it is shared as it is written."""
-    from onchainbench.connect.workspace import write_file
+    from onchainbench.harness.workspace import write_file
 
     root = trial_dir()
     agent = I.Agent(SLOT, root)
@@ -1523,7 +1523,7 @@ def test_real_a_sandbox_denying_a_closed_results_path_fails_and_the_trials_own_w
     slot user, can't mount over a path under a results dir closed to agents. A harness-only dir in the trial works."""
     import shutil
 
-    from onchainbench.connect.sandbox import wrapper_for
+    from onchainbench.harness.sandbox import wrapper_for
 
     if not shutil.which("bwrap"):
         pytest.skip("no bubblewrap")
@@ -1581,7 +1581,7 @@ def test_real_a_0600_file_written_mid_session_in_a_handed_folder_is_the_slots_to
     by then: written through write_file (share_fd), the slot reads it; a plain write and chmod it couldn't."""
     import shutil
 
-    from onchainbench.connect.workspace import write_file
+    from onchainbench.harness.workspace import write_file
 
     s0 = I.find_slots()[0]
     root = trial_dir()

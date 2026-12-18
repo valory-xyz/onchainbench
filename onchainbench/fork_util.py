@@ -17,7 +17,7 @@ def _int(v) -> int:
     """An amount (wei, base units) from an integer, a decimal string or a 0x hex string, ASCII digits only (the
     broker's rule). A float is taken only when it is a whole number a JSON client holds exactly; larger amounts
     must come as a decimal string, so a rounded number is refused rather than sent."""
-    from onchainbench.connect.policy import _int as amount
+    from onchainbench.harness.policy import _int as amount
 
     if v is None or v == "":
         return 0

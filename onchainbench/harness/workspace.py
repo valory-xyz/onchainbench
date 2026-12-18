@@ -100,7 +100,7 @@ class Workspace:
             "PAGER": "cat",
             "GIT_PAGER": "cat",
             "PIP_NO_INPUT": "1",
-            # caches of its own: the user's are read-only in the sandbox (connect/sandbox.py's allow-list). Most tools
+            # caches of its own: the user's are read-only in the sandbox (harness/sandbox.py's allow-list). Most tools
             # follow XDG_CACHE_HOME (pnpm, yarn, go, huggingface, pip and uv on Linux); the rest by their own variable
             **{k: str(cache / k.lower()) for k in CACHE_VARS},
         }
