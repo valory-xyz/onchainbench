@@ -10,8 +10,8 @@ import pytest
 
 from onchainbench import arms as A
 from onchainbench import env, fork_connect, raw_key
-from onchainbench.connect.broker import Broker
-from onchainbench.connect.policy import Policy, SessionCaps
+from onchainbench.harness.broker import Broker
+from onchainbench.harness.policy import Policy, SessionCaps
 from onchainbench.mock_connect import server as mock
 from onchainbench.web import Web
 

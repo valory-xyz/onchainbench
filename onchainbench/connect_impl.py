@@ -42,9 +42,9 @@ BENCH = "bench"
 CONNECT = "connect"
 IMPLS = (BENCH, CONNECT)
 
-# The package on the index, and the module name it installs. The bench ships its own `onchainbench/connect/`
-# under that same module name, so which of the two the name reaches depends on `sys.path`; `package()` resolves
-# it through the installed distribution instead, and never through `sys.path`.
+# The package on the index, and the module name it installs. Any other module of that name earlier on `sys.path`
+# would reach the name first; `package()` resolves it through the installed distribution instead, and never
+# through `sys.path`.
 DISTRIBUTION = "olas-connect"
 TOP = "connect"
 TESTING = f"{TOP}.testing"  # the one module of the package the adapter imports
@@ -309,10 +309,9 @@ class UnknownRecord(ValueError):
 def package() -> Any:
     """The `connect.testing` module, :raises ConnectNotWired: without the package installed.
 
-    The bench's own `onchainbench/connect/` answers to the same module name, so a `sys.path` carrying the bench's
-    package directory reaches that one and the real package is unreachable by name. The bench's own `pearl` CLI
-    puts it there, so a name that does not resolve is not evidence of a missing package: the installed
-    distribution is asked where the real one is, and it is bound under the name from there."""
+    Another module named `connect` earlier on `sys.path` would make the real package unreachable by name, so a
+    name that does not resolve is not evidence of a missing package: the installed distribution is asked where the
+    real one is, and it is bound under the name from there."""
     with _IMPORT:
         with contextlib.suppress(ImportError):
             return importlib.import_module(TESTING)
@@ -327,7 +326,7 @@ def _bind_package() -> None:
     """Bind the installed distribution's own `connect` under that name, dropping whatever else holds it.
 
     Its submodules then resolve through the package's own `__path__` rather than through `sys.path`, so the
-    bench's copy of the name cannot reach them.
+    other module of the name cannot reach them.
 
     :raises ConnectNotWired: with no distribution installed, which is the ordinary case - the package is an
         optional dependency and the default install leaves it out.
@@ -337,7 +336,7 @@ def _bind_package() -> None:
     except importlib.metadata.PackageNotFoundError as e:
         raise ConnectNotWired(NO_PACKAGE) from e
     for name in [n for n in sys.modules if n == TOP or n.startswith(f"{TOP}.")]:
-        del sys.modules[name]  # the bench's own, bound under this name by a `sys.path` that reached it first
+        del sys.modules[name]  # another module, bound under this name by a `sys.path` that reached it first
     where = str(root.parent)
     sys.path.insert(0, where)  # the one entry that resolves the name to the distribution, for this import alone
     try:

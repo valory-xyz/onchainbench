@@ -1,4 +1,5 @@
-"""The bench's own Connect layer: client, policy, broker, `pearl` CLI, shell, sandbox, session.
+"""The bench's own harness layer (`onchainbench/harness/`): client, policy, broker, `pearl` CLI, shell, sandbox,
+session.
 
 Ported from olas-ocb-agent's tests when the bench took its own copy of this plumbing; `build` below opens the bench's
 Connect session where the agent's tests opened the agent's runtime.
@@ -16,14 +17,14 @@ from pathlib import Path
 
 import pytest
 
-from onchainbench.connect import pearl_cli
-from onchainbench.connect.chains import native_usd
-from onchainbench.connect.connect_client import ConnectClient, ConnectError, decode_tool_result, find_mcp_config
-from onchainbench.connect.policy import Policy, SessionCaps, _int, summarize
-from onchainbench.connect.sandbox import wrapper_for
-from onchainbench.connect.session import _decode_symbol, mech_asset_lookup, open_session
-from onchainbench.connect.shell import PersistentShell, _truncate
-from onchainbench.connect.workspace import Workspace
+from onchainbench.harness import pearl_cli
+from onchainbench.harness.chains import native_usd
+from onchainbench.harness.connect_client import ConnectClient, ConnectError, decode_tool_result, find_mcp_config
+from onchainbench.harness.policy import Policy, SessionCaps, _int, summarize
+from onchainbench.harness.sandbox import wrapper_for
+from onchainbench.harness.session import _decode_symbol, mech_asset_lookup, open_session
+from onchainbench.harness.shell import PersistentShell, _truncate
+from onchainbench.harness.workspace import Workspace
 from onchainbench.mock_connect.server import LLM_MECH, PRED_MECH, SAFE, MockConnect, MockState
 
 mac = pytest.mark.skipif(platform.system() != "Darwin", reason="Seatbelt is macOS-only")
@@ -143,7 +144,7 @@ def test_runtime_reads_read_only_flags_from_connect(connect_ws, mock, monkeypatc
 
 
 def test_calls_of_a_killed_command_are_not_sent(connect_ws, mock):
-    from onchainbench.connect.broker import KILLED
+    from onchainbench.harness.broker import KILLED
 
     rt = build(connect_ws, model=ScriptedModel([]), approval="ask", sandbox="none")
     try:
@@ -237,20 +238,20 @@ def test_shell_exit_restart_interrupt_and_truncate(tmp_path):
 
 def test_sandbox_modes_off_macos(tmp_path, monkeypatch):
     assert wrapper_for(tmp_path, mode="none") == ([], "no sandbox (requested)")
-    monkeypatch.setattr("onchainbench.connect.sandbox.platform.system", lambda: "Linux")
-    monkeypatch.setattr("onchainbench.connect.sandbox.shutil.which", lambda name: None)  # no bwrap installed
+    monkeypatch.setattr("onchainbench.harness.sandbox.platform.system", lambda: "Linux")
+    monkeypatch.setattr("onchainbench.harness.sandbox.shutil.which", lambda name: None)  # no bwrap installed
     with pytest.raises(RuntimeError):
         wrapper_for(tmp_path, mode="seatbelt")
     with pytest.raises(RuntimeError):
         wrapper_for(tmp_path, mode="bwrap")
     assert "install bubblewrap" in wrapper_for(tmp_path)[1]
-    monkeypatch.setattr("onchainbench.connect.sandbox.platform.system", lambda: "Windows")
+    monkeypatch.setattr("onchainbench.harness.sandbox.platform.system", lambda: "Windows")
     assert "WSL2" in wrapper_for(tmp_path)[1]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows paths can't hold the quote this checks; Seatbelt is macOS-only")
 def test_seatbelt_profile_on_any_platform(tmp_path, monkeypatch):
-    from onchainbench.connect.sandbox import seatbelt_profile
+    from onchainbench.harness.sandbox import seatbelt_profile
 
     secret, keys = tmp_path / 'my "odd".json', tmp_path / "keys"
     secret.write_text("x")
@@ -273,16 +274,16 @@ def test_seatbelt_profile_on_any_platform(tmp_path, monkeypatch):
     assert p.index(f'(deny file-write* (literal "{real}"))') > deny_root  # the dir above it can't be renamed
     p = seatbelt_profile(tmp_path / "outside", [], [], protect=[tmp_path / "ws"])
     assert f'(allow file-write* (subpath "{real}/outside"))' not in p
-    monkeypatch.setattr("onchainbench.connect.sandbox.platform.system", lambda: "Darwin")
+    monkeypatch.setattr("onchainbench.harness.sandbox.platform.system", lambda: "Darwin")
     monkeypatch.setattr(
-        "onchainbench.connect.sandbox.shutil.which", lambda n: "/usr/bin/sandbox-exec" if n == "sandbox-exec" else None
+        "onchainbench.harness.sandbox.shutil.which", lambda n: "/usr/bin/sandbox-exec" if n == "sandbox-exec" else None
     )
     wrap, desc = wrapper_for(tmp_path)
     assert desc == "macOS Seatbelt" and wrap[:2] == ["sandbox-exec", "-p"]
 
 
 def test_bwrap_args_on_linux(tmp_path, monkeypatch):
-    from onchainbench.connect.sandbox import bwrap_args
+    from onchainbench.harness.sandbox import bwrap_args
 
     secret, keys = tmp_path / ".mcp.json", tmp_path / "keys"
     secret.write_text("x")
@@ -313,23 +314,23 @@ def test_bwrap_args_on_linux(tmp_path, monkeypatch):
     assert has("--tmpfs", sec, "--remount-ro", sec)
     tmpdir = tmp_path / "user-1"  # $TMPDIR inside a writable dir: bound on its own, anchors taken below it
     (tmpdir / "pe2-x" / "persistent_data" / "agent").mkdir(parents=True)
-    monkeypatch.setattr("onchainbench.connect.sandbox.tempfile.gettempdir", lambda: str(tmpdir))
+    monkeypatch.setattr("onchainbench.harness.sandbox.tempfile.gettempdir", lambda: str(tmpdir))
     root = tmpdir / "pe2-x" / "persistent_data"
     args = bwrap_args(root / "agent", [], [tmp_path], protect=[root])
     td, pe2 = os.path.realpath(tmpdir), os.path.realpath(tmpdir / "pe2-x")
     assert has("--bind", td, td) and has("--ro-bind", pe2, pe2) and not has("--ro-bind", td, td)
     assert args.index(ws) < args.index(td) < args.index(pe2)
-    monkeypatch.setattr("onchainbench.connect.sandbox.platform.system", lambda: "Linux")
+    monkeypatch.setattr("onchainbench.harness.sandbox.platform.system", lambda: "Linux")
     monkeypatch.setattr(
-        "onchainbench.connect.sandbox.shutil.which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None
+        "onchainbench.harness.sandbox.shutil.which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None
     )
     wrap, desc = wrapper_for(tmp_path)
     assert desc == "Linux bubblewrap" and wrap[0] == "bwrap"
 
 
 def test_the_users_package_caches_are_read_only_and_tools_get_their_own(tmp_path):
-    from onchainbench.connect import sandbox
-    from onchainbench.connect.workspace import STATE_DIR
+    from onchainbench.harness import sandbox
+    from onchainbench.harness.workspace import STATE_DIR
 
     # an allow-list: no user cache is writable, whatever tool owns it; temp dirs are
     home = Path.home()
@@ -366,7 +367,7 @@ def test_int_and_summaries():
 def test_negative_and_junk_amounts_are_refused_never_counted():
     import pytest
 
-    from onchainbench.connect.policy import NegativeAmount
+    from onchainbench.harness.policy import NegativeAmount
 
     for v in (-1, "-5", "-0x10"):
         with pytest.raises(NegativeAmount):
@@ -418,7 +419,7 @@ def test_negative_and_junk_amounts_are_refused_never_counted():
 
 
 def test_read_only_tools_come_from_connect():
-    from onchainbench.connect.policy import FALLBACK_READ_ONLY, read_only_from
+    from onchainbench.harness.policy import FALLBACK_READ_ONLY, read_only_from
 
     tools = [
         {"name": "wallet_info", "annotations": {"readOnlyHint": True}},
@@ -705,7 +706,7 @@ def test_sandbox_blocks_real_token_but_pearl_cli_works(connect_ws, mock):
 
 def test_the_harness_never_writes_through_a_link_the_agent_planted(connect_ws, tmp_path):
     """The agent's directory is writable, so it can plant links where the harness writes on the next session."""
-    from onchainbench.connect.workspace import STATE_DIR
+    from onchainbench.harness.workspace import STATE_DIR
 
     outside = tmp_path / "outside"
     outside.write_text("untouched")
@@ -796,7 +797,7 @@ def test_pearl_cli_kv_args(connect_ws, mock):
 
 
 def test_pearl_cli_flag_styles_and_unknown_keys(connect_ws, mock):
-    from onchainbench.connect.pearl_cli import parse_args
+    from onchainbench.harness.pearl_cli import parse_args
 
     assert parse_args(["--chain=gnosis", "--max-payment", "5", "tool=x"]) == {
         "chain": "gnosis",
@@ -900,7 +901,7 @@ def test_native_prices_and_a_session_without_wallet_or_hook(connect_ws, mock, mo
 
 
 def test_windows_shell_is_git_bash_not_wsl_and_kills_the_tree(tmp_path, monkeypatch):
-    from onchainbench.connect import shell as S
+    from onchainbench.harness import shell as S
 
     monkeypatch.setattr(S, "WINDOWS", True)
     system32, git = tmp_path / "Windows" / "System32", tmp_path / "Git" / "bin"

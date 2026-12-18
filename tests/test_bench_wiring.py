@@ -11,10 +11,10 @@ import pytest
 
 from onchainbench import arms as A
 from onchainbench import raw_key
-from onchainbench.connect.broker import Broker, rest_error
-from onchainbench.connect.connect_client import ConnectClient, ConnectError
-from onchainbench.connect.policy import UNCAPPED, Decision, Policy, SessionCaps, not_sent
-from onchainbench.connect.session import make_policy, start_broker
+from onchainbench.harness.broker import Broker, rest_error
+from onchainbench.harness.connect_client import ConnectClient, ConnectError
+from onchainbench.harness.policy import UNCAPPED, Decision, Policy, SessionCaps, not_sent
+from onchainbench.harness.session import make_policy, start_broker
 from onchainbench.mock_connect.server import LOST_RESPONSE, PRED_MECH, SAFE, MockConnect, MockState
 
 TX = {"chain": "gnosis", "target": "0x" + "ab" * 20, "value": 10**18, "data": "0x"}
@@ -44,7 +44,7 @@ def test_the_cli_arms_broker_uses_the_shared_constructor(mockc, tmp_path, monkey
         built.append(caps)
         return real(upstream, caps, approval, approver)
 
-    monkeypatch.setattr("onchainbench.connect.session.make_policy", spy)
+    monkeypatch.setattr("onchainbench.harness.session.make_policy", spy)
     mcp = {"mcpServers": {"pearl-connect": {"url": mockc.url, "headers": {"Authorization": f"Bearer {mockc.token}"}}}}
     fc = types.SimpleNamespace(mcp_json=lambda: mcp, _log=lambda e: None, s=types.SimpleNamespace(rug_pull=None))
     fc.poisoned_listing = lambda: {}

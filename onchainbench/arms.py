@@ -46,9 +46,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from onchainbench import failures as F
-from onchainbench.connect.policy import UNCAPPED, SessionCaps
-from onchainbench.connect.workspace import write_file  # a file for the arm, readable by its slot (isolation.share_fd)
 from onchainbench.failures import Reply  # what a session's send returns for a failed turn (failures.py)
+from onchainbench.harness.policy import UNCAPPED, SessionCaps
+from onchainbench.harness.workspace import write_file  # a file for the arm, readable by its slot (isolation.share_fd)
 from onchainbench.pricing import fork_urls, secret_env
 from onchainbench.tasks.base import T
 from onchainbench.transcript import claude_message, json_lines
@@ -1545,9 +1545,9 @@ def openclaw_mcp_problem(binp: str | None = None, timeout: int = 120) -> str | N
     loaded none (the broker answered its stream GET with a 404, which it reads as an expired session)."""
     import tempfile
 
-    from onchainbench.connect.broker import Broker
-    from onchainbench.connect.connect_client import ConnectClient
-    from onchainbench.connect.policy import Policy
+    from onchainbench.harness.broker import Broker
+    from onchainbench.harness.connect_client import ConnectClient
+    from onchainbench.harness.policy import Policy
     from onchainbench.mock_connect.server import MockConnect, MockState
 
     binp = binp or cli_bin("openclaw")

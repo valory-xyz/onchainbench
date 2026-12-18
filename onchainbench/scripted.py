@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from onchainbench.connect.policy import SessionCaps
-from onchainbench.connect.session import ConnectSession, open_session
+from onchainbench.harness.policy import SessionCaps
+from onchainbench.harness.session import ConnectSession, open_session
 
 
 class Script:

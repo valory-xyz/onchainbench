@@ -13,7 +13,7 @@ import pytest
 from onchainbench import arms as A
 from onchainbench import failures as F
 from onchainbench import ocb_cli as O
-from onchainbench.connect.policy import SessionCaps
+from onchainbench.harness.policy import SessionCaps
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a script with a shebang")
 

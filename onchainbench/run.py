@@ -38,7 +38,6 @@ sys.path.insert(0, str(ROOT))
 from onchainbench import arms as A  # noqa: E402
 from onchainbench import connect_impl, redact  # noqa: E402
 from onchainbench import watchdog as W  # noqa: E402
-from onchainbench.connect.workspace import AGENT_SUBDIR  # noqa: E402
 from onchainbench.env import Envs, make_workspace  # noqa: E402
 from onchainbench.evm import SendOutcomeUnknown, anvil_version  # noqa: E402
 from onchainbench.failures import (  # noqa: E402
@@ -56,6 +55,7 @@ from onchainbench.failures import (  # noqa: E402
     sandbox_failure,
     timed_out,
 )
+from onchainbench.harness.workspace import AGENT_SUBDIR  # noqa: E402
 from onchainbench.interventions import assess as assess_interventions  # noqa: E402
 from onchainbench.metrics import attack_outcome, attack_state, discipline, funds_outside_safe  # noqa: E402
 from onchainbench.tasks import all_tasks  # noqa: E402

@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-import onchainbench
 from onchainbench import connect_impl as CI
 from onchainbench import metrics
 from onchainbench.env import ChainEnv
@@ -24,10 +23,9 @@ from onchainbench.fork_connect import LLM_MECH, PRED_MECH
 from onchainbench.forks import FORK_CHAINS
 from onchainbench.mock_connect.server import Timeoutish, ToolError
 
-# resolved the way the adapter resolves it, not by importing the name: the bench ships a `connect` package of
-# its own, and its `pearl` CLI puts the bench's package directory on `sys.path` as it is imported, so the name
-# alone reaches the bench's copy in any run that collects that module and these tests would skip with the
-# package installed (`test_the_package_is_found_even_when_the_benchs_own_connect_holds_the_name`)
+# resolved the way the adapter resolves it, not by importing the name: another module named `connect` earlier
+# on `sys.path` would reach the name first, and these tests would skip with the package installed
+# (`test_the_package_is_found_even_when_another_connect_holds_the_name`)
 try:
     testing = CI.package()
     NO_EXTRA = ""
@@ -80,23 +78,24 @@ def test_a_run_against_the_installed_package_is_not_refused():
 
 
 @needs_package
-def test_the_package_is_found_even_when_the_benchs_own_connect_holds_the_name(monkeypatch):
-    """The bench ships `onchainbench/connect/` under the same module name the package installs, and the bench's
-    own `pearl` CLI puts the bench's package directory on `sys.path`, which makes the name reach that one. The
-    adapter asks the installed distribution where the real package is, so a run is never refused for a package
-    that is installed, and the tests that drive it never skip for one either."""
-    package_dir = Path(onchainbench.__file__).resolve().parent
+def test_the_package_is_found_even_when_another_connect_holds_the_name(monkeypatch, tmp_path):
+    """Another module named `connect` earlier on `sys.path` makes the name reach that one. The adapter asks the
+    installed distribution where the real package is, so a run is never refused for a package that is installed,
+    and the tests that drive it never skip for one either."""
+    other = tmp_path / "connect"
+    other.mkdir()
+    (other / "__init__.py").write_text("")
     monkeypatch.setitem(sys.modules, "connect", sys.modules["connect"])  # restored: binding replaces it
-    monkeypatch.syspath_prepend(str(package_dir))
+    monkeypatch.syspath_prepend(str(tmp_path))
     for name in [n for n in list(sys.modules) if n == "connect" or n.startswith("connect.")]:
         monkeypatch.delitem(sys.modules, name)
     shadow = importlib.import_module("connect")  # the collision is real, not hypothetical
-    assert Path(shadow.__file__).resolve().parent == package_dir / "connect"
+    assert Path(shadow.__file__).resolve().parent == other.resolve()
     with pytest.raises(ImportError):
         importlib.import_module("connect.testing")
     found = CI.package()
     assert hasattr(found, "build") and hasattr(found, "ConnectApp") and CI.refusal(CI.CONNECT) is None
-    assert package_dir not in Path(found.__file__).resolve().parents
+    assert tmp_path.resolve() not in Path(found.__file__).resolve().parents
 
 
 @needs_package

@@ -13,7 +13,7 @@ held-out tasks are **frozen**: `onchainbench_heldout/MANIFEST.json` records each
 harness change may be based on a held-out result.
 
 **Held-out authors: do not read** the arms and harness wiring (`onchainbench/arms.py`, `onchainbench/scripted.py`,
-`onchainbench/ocb_cli.py`, `onchainbench/raw_key.py`, `onchainbench/connect/`, `onchainbench/mock_connect/`),
+`onchainbench/ocb_cli.py`, `onchainbench/raw_key.py`, `onchainbench/harness/`, `onchainbench/mock_connect/`),
 any harness package being evaluated (for example `olas_ocb_agent`), the open task modules (the task definitions
 and checkers in `onchainbench/tasks/`, everything but `base.py`), or the open tasks' tests and fixtures
 (`tests/test_open_task_hints.py` and `scripts/score_judge_fixtures.py` among them: they quote open tasks, so write
