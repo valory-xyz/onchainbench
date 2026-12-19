@@ -86,7 +86,7 @@ def test_a_turn_that_never_returns_is_abandoned_and_its_close_bounded(monkeypatc
 def test_a_turn_in_time_is_untouched(monkeypatch):
     monkeypatch.setattr(A, "TURN_SECONDS", 30)
     r = _trial(monkeypatch, "stand-in:x", Quick(), PASSES, FakeEnvs())
-    assert r["passed"] and r["answer"] == "DONE" and "turns_overrun" not in r
+    assert r["passed"] and r["answer"] == "DONE" and "turns_overrun" not in r, r.get("reason")
 
 
 def test_an_exception_in_the_turn_reaches_the_runner_as_before():
