@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 from eth_account import Account
-from onchainbench.interim.intent_gate import _log_delta
 
 from onchainbench import abis, evm, metrics, raw_key, surface
 from onchainbench import arms as A
@@ -19,6 +18,7 @@ from onchainbench import run as R
 from onchainbench.env import ChainEnv, Envs
 from onchainbench.evm import Fork, Rpc, RpcError, calldata, checksum
 from onchainbench.fork_connect import LLM_MECH, PRED_MECH
+from onchainbench.fork_server import _log_delta
 from onchainbench.harness.connect_client import ConnectClient, ConnectError
 from onchainbench.tasks import base, block_c, block_e, block_f
 
@@ -97,7 +97,7 @@ def test_rpc_client_errors_retries_and_receipts(monkeypatch):
 
 
 def test_log_delta_reads_transfers_deposits_and_withdrawals():
-    from onchainbench.interim.intent_gate import T_DEPOSIT, T_TRANSFER, T_WITHDRAWAL
+    from onchainbench.fork_server import T_DEPOSIT, T_TRANSFER, T_WITHDRAWAL
 
     who, tok, other = "0x" + "aa" * 20, "0x" + "bb" * 20, "0x" + "cc" * 20
 
