@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 from onchainbench.evm import BusyHTTPServer
-from onchainbench.mock_connect.server import SERVER_INFO
+from onchainbench.fork_server import SERVER_INFO
 
 from .connect_client import ConnectClient, ConnectError, decode_tool_result
 from .policy import REST_READ_ROUTES, REST_VALUE_ROUTES, Policy, not_sent

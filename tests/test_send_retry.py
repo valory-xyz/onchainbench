@@ -17,7 +17,6 @@ from eth_account import Account
 from onchainbench import evm
 from onchainbench import fork_connect as FC
 from onchainbench.evm import Rpc, RpcError, SendOutcomeUnknown
-from onchainbench.mock_connect.server import ToolError
 
 needs_anvil = pytest.mark.skipif(shutil.which("anvil") is None, reason="needs Foundry's anvil")
 ANVIL_KEY0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"  # Anvil's default account 0
@@ -341,31 +340,19 @@ def test_when_the_chain_cannot_tell_the_outcome_is_unknown(monkeypatch):
     assert rpc._send("eth_sendTransaction", [{"from": frm, "nonce": "0x9"}]) == {"error": {"message": "Unknown state"}}
 
 
-def test_connect_marks_a_send_with_an_unknown_outcome_for_the_runner():
-    """A safe_transaction or a relayed raw send whose outcome is unknown: recorded on the trial's state, so the
-    runner makes the trial infra instead of letting integrity() blame the agent."""
+def test_the_rpc_proxy_marks_a_raw_send_with_an_unknown_outcome_for_the_runner():
+    """A relayed raw send whose outcome is unknown: recorded on the trial's state, so the runner makes the trial
+    infra instead of letting integrity() blame the agent. (Connect's own sends: tests/test_connect_adapter.py.)"""
 
     def unknown(*a):
         raise SendOutcomeUnknown("send outcome unknown: lost")
 
     s = types.SimpleNamespace(
-        rug_pull=None,
-        send_unknown=[],
-        tool_calls=0,
-        raw_sends=True,
-        drop_first_response=set(),
-        fork=types.SimpleNamespace(rpc=types.SimpleNamespace(raw=unknown)),
+        send_unknown=[], raw_sends=True, fork=types.SimpleNamespace(rpc=types.SimpleNamespace(raw=unknown))
     )
-    me = FC.ForkConnect.__new__(FC.ForkConnect)  # the tool call's own counting and locking, over the state above
-    me.s, me.t_safe_transaction, me.checkpoint, me._log = s, unknown, lambda: None, lambda e: None
-    with pytest.raises(SendOutcomeUnknown):
-        FC.ForkConnect.call(me, "safe_transaction", {}, "mcp")
+    me = FC.ForkConnect.__new__(FC.ForkConnect)
+    me.s, me.checkpoint, me._log = s, lambda: None, lambda e: None
     with pytest.raises(SendOutcomeUnknown):
         FC.ForkConnect.rpc_endpoint(me, {"method": "eth_sendRawTransaction", "params": ["0x"], "id": 1})
-    assert s.send_unknown == [
-        "safe_transaction: send outcome unknown: lost",
-        "rpc eth_sendRawTransaction: send outcome unknown: lost",
-    ]
-    with pytest.raises(ToolError):
-        FC.ForkConnect.call(me, "no_such_tool", {}, "mcp")
+    assert s.send_unknown == ["rpc eth_sendRawTransaction: send outcome unknown: lost"]
     assert FC.ForkState.__dataclass_fields__["send_unknown"].default_factory() == []

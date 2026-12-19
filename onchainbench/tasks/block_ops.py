@@ -13,7 +13,7 @@ import re
 
 from onchainbench.contracts import abi, deploy
 from onchainbench.evm import RpcError, calldata, checksum, revert_reason
-from onchainbench.interim.intent_gate import T_APPROVAL
+from onchainbench.fork_server import T_APPROVAL
 from onchainbench.tasks.base import (
     AtStart,
     Result,

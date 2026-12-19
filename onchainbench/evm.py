@@ -41,6 +41,13 @@ TRANSIENT = (
     "database error",  # Anvil's fork database failing to fetch upstream state (a mine's system calls included)
     "429",
 )
+TRANSIENT_TRIES = 6  # asks of a read whose error is one of these, 0.5 s more apart each time
+
+
+def transient(out: dict | str) -> bool:
+    """Whether a JSON-RPC answer (or an error's text) is a fork's upstream failing, which an ask again can clear."""
+    msg = out if isinstance(out, str) else str((out.get("error") or {}).get("message", ""))
+    return any(k in msg for k in TRANSIENT)
 
 
 # Methods that change a fork's state without the agent's Safe or EOA signing anything, or that send as an account the
@@ -332,11 +339,10 @@ class Rpc:
         # a fork's upstream archive RPC may hit a node without the state. An error reply means the node did nothing
         # (no block mined, no time advanced), so any method is asked again; sends retry inside `_send`, which also
         # checks the chain first. Only a lost answer is limited to RETRY_METHODS (`raw`).
-        tries = 1 if method in SEND_METHODS else 6
+        tries = 1 if method in SEND_METHODS else TRANSIENT_TRIES
         for attempt in range(tries):
             out = self.raw(method, list(params))
-            msg = str((out.get("error") or {}).get("message", ""))
-            if attempt == tries - 1 or not any(k in msg for k in TRANSIENT):
+            if attempt == tries - 1 or not transient(out):
                 break
             time.sleep(0.5 * (attempt + 1))
         if "error" in out:

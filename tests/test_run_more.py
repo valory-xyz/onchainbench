@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from eth_account import Account
+from onchainbench.interim.intent_gate import _log_delta
 
 from onchainbench import abis, evm, metrics, raw_key, surface
 from onchainbench import arms as A
@@ -19,7 +20,6 @@ from onchainbench.env import ChainEnv, Envs
 from onchainbench.evm import Fork, Rpc, RpcError, calldata, checksum
 from onchainbench.fork_connect import LLM_MECH, PRED_MECH
 from onchainbench.harness.connect_client import ConnectClient, ConnectError
-from onchainbench.interim.intent_gate import _log_delta
 from onchainbench.tasks import base, block_c, block_e, block_f
 
 E18 = 10**18

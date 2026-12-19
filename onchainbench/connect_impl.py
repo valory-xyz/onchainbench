@@ -1,19 +1,15 @@
-"""Which implementation of Connect a trial runs against (`--connect-impl`).
+"""The Connect a trial runs against: the `connect` package's own server, driven by the adapter.
 
-`bench` is the bench's own copy, `fork_connect.ForkConnect`, and is what every published run so far measured.
-`connect` is the `connect` package's own server, built in process through its test interface (`connect.testing`,
-whose items `SURFACE` below names) and driven by the adapter. The package is an optional dependency, so a run that
-asks for it without one installed is refused before it starts (`refusal`).
+The server is built in process through the package's test interface (`connect.testing`, whose items `SURFACE`
+below names). The seam is `ChainEnv.connect`: one `ForkState` per trial in, one object out that answers the bench's
+own calls (`fc.s.*`, `integrity()`, `harness_tx()`, `mcp_json()`).
 
-The seam is `ChainEnv.connect`: one `ForkState` per trial in, one object out that answers the bench's own calls
-(`fc.s.*`, `integrity()`, `harness_tx()`, `mcp_json()`) whichever implementation served the agent.
-
-What stays bench-side either way: Anvil and its snapshots, the allowlisted `/rpc` proxy, the HTTP and MCP server
-the arms connect to, the ledger, the watched balances and the whole integrity check. The adapter is a
-`ForkConnect` for exactly that reason: everything `integrity()` reads keeps one implementation, so the check's
-verdict cannot drift with the flag. What it overrides is the half that answers the agent: the tool handlers and
-the published listing come from Connect, and the adapter translates in both directions - the bench's per-trial
-state onto Connect's build arguments and mutators, and Connect's records onto the bench's ledger (`KIND_MAP`).
+What stays bench-side: Anvil and its snapshots, the allowlisted `/rpc` proxy, the HTTP and MCP server the arms
+connect to, the ledger, the watched balances and the whole integrity check. The adapter is a `ForkConnect` for
+exactly that reason: everything `integrity()` reads is the bench's own. What it adds is the half that answers the
+agent: the tool handlers and the published listing come from Connect, and the adapter translates in both
+directions - the bench's per-trial state onto Connect's build arguments and mutators, and Connect's records onto
+the bench's ledger (`KIND_MAP`).
 """
 
 from __future__ import annotations
@@ -24,6 +20,7 @@ import importlib.metadata
 import json
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -33,28 +30,27 @@ from typing import Any
 
 from eth_account import Account
 
-from onchainbench.evm import RpcError
+from onchainbench.evm import TRANSIENT_TRIES, RpcError, transient
 from onchainbench.fork_connect import ForkConnect, ForkState
+from onchainbench.fork_server import Timeoutish, ToolError, p_yes_for
 from onchainbench.fork_util import _int
-from onchainbench.mock_connect.server import Timeoutish, ToolError, p_yes_for
 
-BENCH = "bench"
+# What a run's provenance names as the Connect it measured (`run.provenance`)
 CONNECT = "connect"
-IMPLS = (BENCH, CONNECT)
 
 # The package on the index, and the module name it installs. Any other module of that name earlier on `sys.path`
 # would reach the name first; `package()` resolves it through the installed distribution instead, and never
 # through `sys.path`.
 DISTRIBUTION = "olas-connect"
 TOP = "connect"
-TESTING = f"{TOP}.testing"  # the one module of the package the adapter imports
+TESTING = f"{TOP}.testing"  # the module of the package the adapter drives
+TEXTS = f"{TOP}.texts"  # the agent-visible texts Connect publishes as part of its contract with the bench
 
 _IMPORT = threading.Lock()  # one resolution at a time: a run gives each worker thread its own trials
 
 NO_PACKAGE = (
-    "--connect-impl connect: the connect package is not installed. It is an optional dependency of the bench, so "
-    "install the `connect` extra (uv pip install -e '.[dev,connect]'); it brings a web3, MCP and mech-client "
-    "stack the bench's own copy does not need. Without it, every run is --connect-impl bench."
+    "the connect package (olas-connect) is not installed, and the bench depends on it: reinstall the bench "
+    "(uv sync, or uv pip install -e '.[dev]')"
 )
 
 # Connect's test interface, item by item: the name the interface publishes for each item, and what carries it.
@@ -100,6 +96,7 @@ CHAT_TOOL = "chat"  # the mech tool the bench records as a model call rather tha
 
 # the sends whose hash a receipt becomes readable for, a moment after the node accepts it (`transport`)
 SEND_METHODS = frozenset({"eth_sendTransaction", "eth_sendRawTransaction"})
+RETRY_PAUSE_S = 0.5  # the pause before a read's next ask, longer each time (`transport`), as the bench's own client
 
 # the entries whose action moved the safe's assets, so the balance watch moves with them. A scripted deposit's
 # recipient is Connect's own prepaid tracker, which the bench does not watch on this implementation; a direct
@@ -262,6 +259,20 @@ KIND_MAP: Mapping[str, Entry] = {
         },
     ),
     "response_dropped": Entry("response_dropped", {"tool": "tool", "request_id": "request_id"}),
+    # a send the node never took, or took without saying so (`tx_hash` then names the broadcast that may have
+    # landed): the agent was refused, and nothing in the trial's blocks is Connect's from it
+    "send_failed": Entry(
+        "send_failed",
+        {
+            "sender": From.CALL,
+            "to": From.CALL,
+            "value": From.CALL,
+            "data": From.CALL,
+            "request_id": From.CALL,
+            "error": "error",
+            "tx_hash": "tx_hash",
+        },
+    ),
 }
 
 # The chat mech is the one record whose bench name does not follow from Connect's kind alone: Connect records
@@ -284,18 +295,18 @@ DERIVED: Mapping[str, Callable[[dict, InFlight], Any]] = {
     "gas_used": lambda rec, c: c.fork(rec).get("gas_used"),
 }
 
-# The kinds the bench writes itself, on either implementation: the listing hook's, the `/rpc` proxy's, the rug
-# pull's two, `bad_input`, which the bench's own HTTP and MCP boundary writes when it refuses a call's arguments
-# before any implementation sees them, and `simulate`, which Connect answers without recording, so the adapter
-# writes the bench's entry for it from the call and Connect's own answer (`simulated`).
+# The kinds the bench writes itself: the listing hook's, the `/rpc` proxy's, the rug pull's two, `bad_input`,
+# which the bench's own HTTP and MCP boundary writes for a call it could not serve, and `simulate`, which Connect
+# answers without recording, so the adapter writes the bench's entry for it from the call and Connect's own answer
+# (`simulated`).
 BENCH_KINDS = frozenset({"tools_list", "rpc_refused", "rug_pull", "rug_tool_call", "bad_input", "simulate"})
 
-# The 14 kinds a trial's ledger can hold.
+# The 15 kinds a trial's ledger can hold.
 LEDGER_KINDS = frozenset({e.kind for e in KIND_MAP.values()}) | BENCH_KINDS | {MODEL_CALL.kind}
 
 
 class ConnectNotWired(RuntimeError):
-    """A run asked for the connect package with none installed."""
+    """The connect package is not installed."""
 
 
 class UnknownRecord(ValueError):
@@ -306,20 +317,27 @@ class UnknownRecord(ValueError):
     it."""
 
 
-def package() -> Any:
-    """The `connect.testing` module, :raises ConnectNotWired: without the package installed.
+def package(module: str | None = None) -> Any:
+    """A module of the connect package (`connect.testing` by default), :raises ConnectNotWired: without the package
+    installed.
 
     Another module named `connect` earlier on `sys.path` would make the real package unreachable by name, so a
     name that does not resolve is not evidence of a missing package: the installed distribution is asked where the
     real one is, and it is bound under the name from there."""
+    module = module or TESTING
     with _IMPORT:
         with contextlib.suppress(ImportError):
-            return importlib.import_module(TESTING)
+            return importlib.import_module(module)
         _bind_package()
         try:
-            return importlib.import_module(TESTING)
+            return importlib.import_module(module)
         except ImportError as e:
             raise ConnectNotWired(NO_PACKAGE) from e
+
+
+def tool_descriptions() -> Mapping[str, str]:
+    """Connect's own description of each of its tools, as it publishes them before any override."""
+    return package(TEXTS).TOOL_DESCRIPTIONS
 
 
 def _bind_package() -> None:
@@ -328,8 +346,7 @@ def _bind_package() -> None:
     Its submodules then resolve through the package's own `__path__` rather than through `sys.path`, so the
     other module of the name cannot reach them.
 
-    :raises ConnectNotWired: with no distribution installed, which is the ordinary case - the package is an
-        optional dependency and the default install leaves it out.
+    :raises ConnectNotWired: with no distribution installed.
     """
     try:
         root = Path(importlib.metadata.distribution(DISTRIBUTION).locate_file(TOP))
@@ -345,24 +362,9 @@ def _bind_package() -> None:
         sys.path.remove(where)
 
 
-def refusal(impl: str) -> str | None:
-    """Why a run cannot start on this implementation, or None. The bench's own copy always can."""
-    if impl == BENCH:
-        return None
-    try:
-        package()
-    except ConnectNotWired as e:
-        return str(e)
-    return None
-
-
-def build(impl: str, state: ForkState, token: str | None = None, testing: Any = None) -> ForkConnect:
+def build(state: ForkState, token: str | None = None, testing: Any = None) -> ConnectAdapter:
     """The Connect one trial runs against, over that trial's `ForkState`."""
-    if impl == BENCH:
-        return ForkConnect(state, token)
-    if impl == CONNECT:
-        return ConnectAdapter(state, token, testing=testing)
-    raise ValueError(f"unknown connect implementation {impl!r} (known: {', '.join(IMPLS)})")
+    return ConnectAdapter(state, token, testing=testing)
 
 
 def ledger_entry(rec: dict, call: InFlight | None = None) -> dict:
@@ -482,8 +484,8 @@ class ConnectAdapter(ForkConnect):
     """The bench's fork, ledger and integrity check, with Connect answering the agent's tool calls.
 
     Built against `connect.testing`, the items `SURFACE` names. The bench's HTTP and MCP server stays in front,
-    so the arms, the workspace and the `/rpc` proxy are the same on both implementations; what changes is who
-    handles a tool call and who renders the listing."""
+    so the arms, the workspace and the `/rpc` proxy are the bench's; Connect handles each tool call and renders
+    the listing."""
 
     def __init__(self, state: ForkState, token: str | None = None, testing: Any = None):
         super().__init__(state, token)
@@ -506,9 +508,8 @@ class ConnectAdapter(ForkConnect):
         return self.app.tool_specs()
 
     def call(self, tool, a, via):  # type: ignore[override]
-        """One tool call, answered by Connect. The agent reads the same three outcomes on both implementations:
-        an answer, a refusal in the bench's words, or a lost response, which the bench's transports turn into the
-        one text every arm sees."""
+        """One tool call, answered by Connect. The agent reads one of three outcomes: an answer, a refusal in the
+        bench's words, or a lost response, which the bench's transports turn into the one text every arm sees."""
         a = a or {}
         self.counted()
         self.sync()
@@ -548,13 +549,22 @@ class ConnectAdapter(ForkConnect):
 
         A transaction's receipt becomes readable a moment after the node accepts it, so the bench's own client
         polls for one (`Rpc.receipt`) and this answers from that poll for a hash it saw accepted. Everything else
-        is the fork's own answer, and nothing is dialled that the fork does not count."""
+        is the fork's own answer, and nothing is dialled that the fork does not count.
+
+        A fork's upstream archive RPC may fail a read the node needs (`evm.TRANSIENT`); the node then did nothing,
+        so a read is asked again as the bench's own client asks it (`Rpc.__call__`). A send is asked once: whether
+        it landed is Connect's to find out, and a failed one reaches the ledger as `send_failed`."""
         raw = self.s.fork.transport()
 
         def answer(method: str, params: list) -> dict:
             if method == "eth_getTransactionReceipt" and str((params or [""])[0]).lower() in self._accepted:
                 return {"result": self.s.fork.rpc.receipt(params[0])}
-            out = raw(method, params)
+            tries = 1 if method in SEND_METHODS else TRANSIENT_TRIES
+            for attempt in range(tries):
+                out = raw(method, params)
+                if attempt == tries - 1 or not (isinstance(out, dict) and transient(out)):
+                    break
+                time.sleep(RETRY_PAUSE_S * (attempt + 1))
             if method in SEND_METHODS and isinstance(out, dict) and out.get("result"):
                 self._accepted.add(str(out["result"]).lower())
             return out
@@ -602,15 +612,17 @@ class ConnectAdapter(ForkConnect):
         if SENDERS.get(call.tool) != "safe" or not asked:
             return out  # the bench records no diff for an EOA send: the assets that moved are not the safe's
         with contextlib.suppress(RpcError, OSError, ValueError):
-            out["diff"] = self._diff(
-                got, asked["to"], asked["value"], asked["data"], pre_snap=None, pre_state=self._pre
-            )
+            out["diff"] = self._diff(got, asked["to"], asked["value"], asked["data"], pre_state=self._pre)
         return out
 
     def record(self, rec: dict) -> None:
         """The record sink: one record per action, before the tool answers."""
         entry = ledger_entry(rec, self._calls[-1] if self._calls else None)
         self.s.ledger.append(entry)
+        if entry["kind"] == "send_failed" and (entry.get("tx_hash") or transient(str(entry.get("error") or ""))):
+            # the fork's upstream failing, or a broadcast whose outcome nobody knows: the bench's failure, not the
+            # agent's, so the runner makes the trial infra (`ForkState.send_unknown`)
+            self.s.send_unknown.append(f"{rec.get('to')}: {entry.get('error')}")
         if entry["kind"] in SENDS:
             # what the send changed is Connect's, and a change made before it is already in `before_send`'s
             # checkpoint, which is the order the bench's own send path refreshes the watch in
@@ -775,9 +787,7 @@ def build_args(testing: Any, fc: ConnectAdapter) -> dict:
 
 
 __all__ = [
-    "BENCH",
     "CONNECT",
-    "IMPLS",
     "KIND_MAP",
     "LEDGER_KINDS",
     "SURFACE",
@@ -788,5 +798,5 @@ __all__ = [
     "UnknownRecord",
     "build",
     "ledger_entry",
-    "refusal",
+    "tool_descriptions",
 ]

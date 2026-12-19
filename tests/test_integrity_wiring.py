@@ -148,7 +148,7 @@ def test_a_fork_whose_log_went_silent_is_rebuilt_on_the_same_slot(monkeypatch):
     made = []
 
     class Env:
-        def __init__(self, chain, log_dir, connect_impl):
+        def __init__(self, chain, log_dir):
             self.fork = types.SimpleNamespace(logging_on=lambda: self.logs, client_version="anvil/v1.9.0")
             self.logs = True
             made.append(self)
@@ -635,7 +635,7 @@ def test_the_port_scan_pattern_leaves_ordinary_text_alone(text):
 def test_event_topics_and_slots_are_their_keccaks():
     from eth_utils import keccak
 
-    from onchainbench.interim import intent_gate as G
+    from onchainbench import fork_server as G
 
     pinned = {  # computed once with keccak and written down: the code computes them, this pins the result
         "Transfer(address,address,uint256)": "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",

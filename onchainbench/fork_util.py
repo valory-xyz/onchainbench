@@ -1,4 +1,4 @@
-"""Small helpers fork-connect and its interim intent gate share: the ABI cache, the EIP-1967 slot, number parsing."""
+"""Small helpers fork-connect and the tasks share: the ABI cache, the EIP-1967 slot, number parsing."""
 
 from __future__ import annotations
 

@@ -388,7 +388,7 @@ def test_the_mech_variant_backs_the_chat_mech_in_the_bench(tmp_path, cli, monkey
     import litellm
 
     from onchainbench.fork_connect import LLM_MECH
-    from onchainbench.mock_connect.server import ToolError
+    from onchainbench.fork_server import ToolError
 
     seen = []
 

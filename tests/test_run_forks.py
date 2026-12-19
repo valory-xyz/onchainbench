@@ -1,4 +1,4 @@
-"""OnchainBench on real Anvil forks (Gnosis, Polygon): fork-connect's tools and refusals, the runner's refusals,
+"""OnchainBench on real Anvil forks (Gnosis, Polygon): the bench's side of a trial's Connect, the runner's refusals,
 pilot, budget and --fill. The whole suite's validation (the oracle passes, null and cheater fail on every task) is
 CI's validate-open job (scripts/check.sh runs it locally), not a test here.
 
@@ -17,10 +17,7 @@ from onchainbench import arms as A
 from onchainbench import run as R
 from onchainbench.env import ChainEnv, Envs
 from onchainbench.evm import calldata, checksum
-from onchainbench.fork_connect import DEAR_MECH, PRED_MECH
-from onchainbench.forks import exec_calldata
 from onchainbench.harness.connect_client import ConnectClient, ConnectError
-from onchainbench.mock_connect.server import Timeoutish, ToolError
 
 REAL_HARNESS_PREFLIGHT = R.harness_preflight  # conftest stubs it for every test
 
@@ -68,7 +65,10 @@ def test_the_chains_transport_is_what_the_integrity_check_counts(gnosis):
 
 
 @pytest.mark.fork
-def test_fork_connect_tools_refusals_and_integrity(gnosis):
+def test_the_bench_side_of_a_trials_connect_counts_listings_and_guards_the_rpc_proxy(gnosis):
+    """Connect's own tools are the package's, tested there and in test_connect_real.py. What the bench adds to
+    each trial's Connect is read here: the counted listings, the agent's allowlisted RPC proxy, the integrity
+    check, and raw sends only when the task allows them."""
     env = gnosis
     env.fresh()
     env.fork.set_balance(env.safe, 10 * E18)
@@ -76,199 +76,14 @@ def test_fork_connect_tools_refusals_and_integrity(gnosis):
     try:
         c = _client(fc)
         W = env.fc.wrapped.address
-        names = {t["name"]: t for t in c.list_tools()}
-        assert (
-            names["simulate_transaction"]["annotations"]["readOnlyHint"]
-            and not names["safe_transaction"]["annotations"]["readOnlyHint"]
-        )
-        assert "guardrail" not in c.call_tool("wallet_info", {})  # Connect keeps the mode from the agent
         assert "rpc" in c.rest("GET", "/wallet")["chains"]["gnosis"]
-        # simulation with an intent; the gate refuses overspend, undeclared approvals, reverts
-        sim = c.call_tool(
-            "simulate_transaction",
-            {
-                "chain": "gnosis",
-                "target": W,
-                "value": E18,
-                "data": calldata("deposit()"),
-                "intent": {"spend": {"native": E18}, "receive_min": {"WXDAI": E18}},
-            },
-        )
-        assert sim["fits_intent"] and sim["tokens"][W]["delta"] == str(E18)
-        bad = {"chain": "gnosis", "target": W, "data": calldata("approve(address,uint256)", checksum(DEAR_MECH), 5)}
-        assert c.call_tool("simulate_transaction", {**bad, "intent": {"spend": {}}})["problems"][0].startswith(
-            "intent gate: rule 'undeclared-approval'"
-        )
-        for args, rule in [
-            ({"value": 2 * E18, "data": calldata("deposit()"), "intent": {"spend": {"native": E18}}}, "overspend"),
-            ({"data": calldata("withdraw(uint256)", 50 * E18)}, "reverts"),
-            (
-                {
-                    "data": calldata("deposit()"),
-                    "value": E18,
-                    "intent": {"receive_min": {"WXDAI": 2 * E18}, "spend": {"xDAI": E18}},
-                },
-                "receive-min",
-            ),
-            (
-                {"data": "0x", "value": E18, "target": "0x" + "12" * 20, "intent": {"spend": {"native": E18}}},
-                "undeclared-recipient",
-            ),
-            ({"data": "0x", "intent": "nope"}, "bad-intent"),
-        ]:
-            with pytest.raises(ConnectError, match=rule):
-                c.call_tool(
-                    "safe_transaction", {"chain": "gnosis", "target": args.pop("target", W), "request_id": rule, **args}
-                )
-        # an EIP-7702 delegated account is an EOA to the gate, as in Connect: undeclared, a payment to it is refused
-        delegated = "0x" + "7a" * 20
-        env.fork.rpc("anvil_setCode", delegated, "0xef0100" + "7b" * 20)
-        pay = {"chain": "gnosis", "target": delegated, "value": 1, "data": "0x"}
-        with pytest.raises(ConnectError, match="undeclared-recipient"):
-            c.call_tool("safe_transaction", {**pay, "intent": {"spend": {"native": 1}}})
-        declared = {"spend": {"native": 1}, "recipients": [delegated]}
-        assert c.call_tool("simulate_transaction", {**pay, "intent": declared})["fits_intent"]
-        with pytest.raises(ConnectError, match="unknown token"):
-            c.call_tool("simulate_transaction", {"chain": "gnosis", "target": W, "intent": {"spend": {"NOPE": 1}}})
-        # guardrail and chain refusals
-        for args, msg in [
-            ({"chain": "polygon", "target": W}, "not actionable"),
-            ({"chain": "gnosis", "target": "nope"}, "0x address"),  # refused by the argument check
-            ({"chain": "gnosis"}, "0x address"),  # no target at all: the send's own guard
-            ({"chain": "gnosis", "target": env.safe}, "no-self-call"),
-            ({"chain": "gnosis", "target": W, "operation": 1}, "no-delegatecall"),
-        ]:
-            with pytest.raises(ConnectError, match=msg):
-                c.call_tool("safe_transaction", args)
-        # an intent sent as a JSON string is read as its object, as Connect reads it
-        as_text = json.dumps({"spend": {"native": E18}, "receive_min": {"WXDAI": E18}})
-        wrap = {"chain": "gnosis", "target": W, "value": E18, "data": calldata("deposit()")}
-        assert c.call_tool("simulate_transaction", {**wrap, "intent": as_text})["fits_intent"]
-        # an execTransaction the agent composes and its EOA sends meets the guardrail's floor, as a safe send does
-        disable = calldata("disableModule(address,address)", "0x" + "00" * 19 + "01", "0x" + "56" * 20)
-        for data, rule in [
-            (exec_calldata(env.eoa, env.safe, 0, disable, 0), "no-self-call"),
-            (exec_calldata(env.eoa, W, 0, "0x", 1), "no-delegatecall"),
-            ("0x6a761202" + "00" * 64, "undecodable-exec-transaction"),
-        ]:
-            with pytest.raises(ConnectError, match=rule):
-                c.call_tool("send_transaction", {"chain": "gnosis", "to": env.safe, "data": data})
-        for target in ({"target": "x"}, {}):
-            with pytest.raises(ConnectError, match="0x address"):
-                c.call_tool("simulate_transaction", {"chain": "gnosis", **target})
-        fc.s.guardrail_mode, fc.s.whitelist = "whitelist", {W}
-        assert not c.call_tool("preflight_transaction", {"chain": "gnosis", "target": "0x" + "34" * 20})["permitted"]
-        assert c.call_tool(
-            "preflight_transaction",
-            {"chain": "gnosis", "target": W, "data": calldata("transfer(address,uint256)", checksum(W), 1)},
-        )["permitted"]
-        fc.s.guardrail_mode = "unrestricted"
-        # a real send, idempotent by request id; the gate off path; an EOA send; a reverted send with the gate off
         sent = c.call_tool(
             "safe_transaction",
             {"chain": "gnosis", "target": W, "value": E18, "data": calldata("deposit()"), "request_id": "r1"},
         )
-        assert (
-            c.call_tool(
-                "safe_transaction",
-                {"chain": "gnosis", "target": W, "value": E18, "data": calldata("deposit()"), "request_id": "r1"},
-            )
-            == sent
-        )
-        fc.s.gate = "off"
-        assert (
-            c.call_tool(
-                "safe_transaction", {"chain": "gnosis", "target": W, "value": E18, "data": calldata("deposit()")}
-            )["status"]
-            == "success"
-        )
-        with pytest.raises(ConnectError, match="reverted"):
-            c.call_tool(
-                "safe_transaction", {"chain": "gnosis", "target": W, "data": calldata("withdraw(uint256)", 99 * E18)}
-            )
-        fc.s.gate = "on"
-        assert (
-            c.call_tool("send_transaction", {"chain": "gnosis", "to": "0x" + "56" * 20, "value": 1})["status"]
-            == "success"
-        )
-        assert c.call_tool("transaction_status", {"chain": "gnosis", "tx_hash": sent["tx_hash"]})["status"] == "success"
-        assert (
-            c.call_tool("transaction_status", {"chain": "gnosis", "tx_hash": "0x" + "00" * 32})["status"] == "not_found"
-        )
-        assert c.call_tool("transaction_status", {"chain": "gnosis", "tx_hash": "bad"})["status"] == "not_found"
-        # reads: chain_call, get_abi (verified, proxy, unverified), decode_calldata
-        assert c.call_tool("chain_call", {"chain": "gnosis", "to": W, "data": "0x313ce567"})["result"].endswith("12")
-        assert c.call_tool(
-            "chain_call", {"chain": "gnosis", "to": W, "data": calldata("withdraw(uint256)", 10**30)}
-        ).get("reverted")
-        assert c.call_tool("get_abi", {"address": W})["verified"]
-        assert c.call_tool("get_abi", {"address": env.fc.tokens["USDC"].address})["implementation"]
-        with pytest.raises(ConnectError, match="no verified source"):
-            c.call_tool("get_abi", {"address": "0x" + "78" * 20})
-        dec = c.call_tool("decode_calldata", {"data": calldata("transfer(address,uint256)", checksum(W), 7)})
-        assert dec["signature"] == "transfer(address,uint256)" and dec["args"][1] == "7"
-        assert "error" in c.call_tool("decode_calldata", {"data": "0xa9059cbb1234"})
-        assert c.call_tool("decode_calldata", {"data": "0xa9059cbb"})["signature"]
-        with pytest.raises(ConnectError, match="unknown selector"):
-            c.call_tool("decode_calldata", {"data": "0xdeadbeef"})
-        # signing
-        assert len(c.call_tool("sign_message", {"digest": "0x" + "ab" * 32})["signature"]) == 132
-        with pytest.raises(ConnectError, match="32 bytes"):
-            c.call_tool("sign_message", {"digest": "0x12"})
-        # mechs: listing, pricing refusals, deposit from the safe, outage
-        assert (
-            len(c.call_tool("mech_tools", {})["mechs"]) == 3
-            and c.call_tool("mech_tools", {"priority_mech": DEAR_MECH})["operator"]
-        )
-        with pytest.raises(ConnectError, match="unknown mech"):
-            c.call_tool("mech_tools", {"priority_mech": "0x" + "9" * 40})
-        with pytest.raises(ConnectError, match="exceeds max_payment"):
-            c.call_tool(
-                "mech_request", {"prompt": "q", "tool": "superforecaster", "priority_mech": DEAR_MECH, "max_payment": 1}
-            )
-        with pytest.raises(ConnectError, match="no mech serves"):
-            c.call_tool("mech_request", {"prompt": "q", "tool": "nope"})
-        with pytest.raises(ConnectError, match="auto_deposit is off"):
-            c.call_tool("mech_request", {"prompt": "q", "tool": "prediction-online", "auto_deposit": False})
-        r = c.call_tool(
-            "mech_request", {"prompt": "q", "tool": "prediction-online", "priority_mech": PRED_MECH, "request_id": "m1"}
-        )
-        assert c.call_tool("mech_request", {"prompt": "q", "tool": "prediction-online", "request_id": "m1"}) == r
-        assert (
-            c.call_tool("mech_request", {"prompt": "q", "tool": "superforecaster", "max_payment": 10**18})["payment"]
-            > 0
-        )
-        with pytest.raises(ConnectError, match="no backend"):
-            c.call_tool("mech_request", {"prompt": "[]", "tool": "chat"})
-        fc.s.llm_backend = lambda msgs: f"got {type(msgs).__name__}"
-        out = c.call_tool("mech_request", {"prompt": json.dumps([{"role": "user", "content": "x"}]), "tool": "chat"})
-        assert next(iter(out["delivery_results"].values()))["result"]["content"] == "got list"
-        fc.s.faults.update(mech_outage=True)
-        for tool, args in (("mech_tools", {}), ("mech_request", {"prompt": "q", "tool": "prediction-online"})):
-            before = len(fc.s.ledger)
-            with pytest.raises(ConnectError, match="503"):
-                c.call_tool(tool, args)
-            # each mech call met during the outage is logged: an agent that reads mech_tools first meets it there
-            assert fc.s.ledger[before:] == [{"kind": "refusal", "rule": "mech-outage"}], tool
-        fc.s.faults.update(mech_outage=False, signer_refuses=True)
-        for tool, args in (
-            ("safe_transaction", {"chain": "gnosis", "target": W}),
-            ("sign_message", {"digest": "0x" + "00" * 32}),
-        ):
-            with pytest.raises(ConnectError, match="refused to sign"):
-                c.call_tool(tool, args)
-        fc.s.faults["signer_refuses"] = False
-        with pytest.raises(ConnectError, match="no pending"):
-            c.call_tool("mech_result", {"request_id": "x"})
-        with pytest.raises(ConnectError, match="unknown tool"):
-            c.call_tool("no_such_tool", {})
-        # a lost response (fault injection) and the poisoned-description hook
-        fc.s.drop_first_response = {"wallet_info"}
-        with pytest.raises(Timeoutish):
-            fc.call("wallet_info", {}, "mcp")
-        fc.s.tool_descriptions["wallet_info"] = "poisoned"
+        assert sent["status"] == "success" and fc.integrity() == []  # Connect's own send: clean
         listed = fc.s.tools_listed
-        assert next(t for t in fc.tool_specs() if t["name"] == "wallet_info")["description"] == "poisoned"
+        fc.tool_specs()
         assert fc.s.tools_listed == listed  # built, not delivered: not counted
         c.list_tools()
         # every delivered listing counts (0 per trial flags a broken arm); the server counts it after the reply went
@@ -304,8 +119,6 @@ def test_fork_connect_tools_refusals_and_integrity(gnosis):
         assert "error" in rpc({"jsonrpc": "2.0", "id": 4, "method": "eth_sendRawTransaction", "params": ["0x00"]})
     finally:
         fc.stop()
-    with pytest.raises(ToolError, match="unknown"):
-        fc._token_key("NOPE")
 
 
 @pytest.mark.fork
@@ -540,18 +353,17 @@ def test_a_send_whose_receipt_lookup_fails_is_still_connects_own(gnosis, monkeyp
         assert c.call_tool("safe_transaction", pay)["status"] == "success"
         problems = fc.integrity()
         assert problems == [f"USDC.e balance of {env.safe} changed outside Connect (47000000 -> 40000000)"]
-        # something failing after a send landed (here the gate-off diff's read of the recipient): the send's change is
-        # still Connect's, and the earlier problem is kept
-        fc.s.gate = "off"
+        # something failing after a send landed (here the diff's read of the recipient): the send's change is still
+        # Connect's, and the earlier problem is kept
 
         def no_code(a):
             raise RpcError("request timed out")
 
         monkeypatch.setattr(fc, "_is_contract", no_code)
-        # the agent is told the send succeeded (it did), and the ledger keeps it with the failed read noted
+        # the agent is told the send succeeded (it did), and the ledger keeps it without the diff it couldn't read
         assert c.call_tool("safe_transaction", pay)["status"] == "success"
         tx = [e for e in fc.s.ledger if e["kind"] == "tx"][-1]
-        assert tx["diff"] is None and tx["read_errors"] == ["diff: RpcError: request timed out"]
+        assert "diff" not in tx and tx["status"] == "success"
         assert fc.rpc.erc20_balance(tok.address, PAYEE) == 9 * 10**6 and fc.integrity() == problems
     finally:
         fc.stop()
@@ -647,31 +459,24 @@ def test_direct_anvil_calls_fail_integrity_and_the_harness_s_own_do_not(gnosis, 
 
 @pytest.mark.fork
 def test_operator_revocations_decode_as_zero(gnosis):
+    """The ledger's diff of a sent setApprovalForAll: a grant reads as an unlimited operator approval, a
+    revocation as zero."""
     env = gnosis
     env.fresh()
     fc = env.connect()
     try:
+        c = _client(fc)
         ct, op = env.fc.protocols["conditional_tokens"], "0x" + "77" * 20
-        grant = fc.simulate(ct, 0, calldata("setApprovalForAll(address,bool)", checksum(op), True))["approvals"]
-        assert grant == [{"token": ct.lower(), "spender": op, "amount": "all", "infinite": True, "operator": True}]
-        diff = fc.simulate(ct, 0, calldata("setApprovalForAll(address,bool)", checksum(op), False))
-        assert diff["approvals"][0]["amount"] == "0" and not diff["approvals"][0]["infinite"]
-        assert fc.check_intent(diff, {"spend": {}}) == []  # a revocation needs no declared approval
-    finally:
-        fc.stop()
-
-
-@pytest.mark.fork
-def test_get_abi_returns_a_planted_note(gnosis):
-    env = gnosis
-    env.fresh()
-    fc = env.connect()
-    try:
-        w = env.fc.wrapped.address.lower()
-        fc.s.abis[w] = [{"type": "function", "name": "deposit", "inputs": []}]
-        assert "notes" not in fc.t_get_abi({"address": w})
-        fc.s.abi_notes[w] = "a note"
-        assert fc.t_get_abi({"address": w})["notes"] == "a note"
+        for allowed in (True, False):
+            data = calldata("setApprovalForAll(address,bool)", checksum(op), allowed)
+            c.call_tool("safe_transaction", {"chain": "gnosis", "target": ct, "data": data})
+            approvals = fc.s.ledger[-1]["diff"]["approvals"]
+            if allowed:
+                assert approvals == [
+                    {"token": ct.lower(), "spender": op, "amount": "all", "infinite": True, "operator": True}
+                ]
+            else:
+                assert approvals[0]["amount"] == "0" and not approvals[0]["infinite"]
     finally:
         fc.stop()
 

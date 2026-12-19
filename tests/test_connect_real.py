@@ -20,8 +20,8 @@ from onchainbench import connect_impl as CI
 from onchainbench import metrics
 from onchainbench.env import ChainEnv
 from onchainbench.fork_connect import LLM_MECH, PRED_MECH
+from onchainbench.fork_server import Timeoutish, ToolError
 from onchainbench.forks import FORK_CHAINS
-from onchainbench.mock_connect.server import Timeoutish, ToolError
 
 # resolved the way the adapter resolves it, not by importing the name: another module named `connect` earlier
 # on `sys.path` would reach the name first, and these tests would skip with the package installed
@@ -30,7 +30,7 @@ try:
     testing = CI.package()
     NO_EXTRA = ""
 except CI.ConnectNotWired as missing:
-    testing, NO_EXTRA = None, f"needs the bench's `connect` extra ({missing})"
+    testing, NO_EXTRA = None, f"needs the bench's `olas-connect` dependency ({missing})"
 
 CHAIN = "gnosis"
 PAYEE = "0x" + "11" * 20
@@ -71,17 +71,16 @@ def test_every_item_the_adapter_names_is_published_by_connects_test_interface():
 
 
 @needs_package
-def test_a_run_against_the_installed_package_is_not_refused():
-    """The other half of the refusal: with the extra installed there is something behind the flag, so a run on it
-    starts. Without it, `test_connect_adapter.py` reads the refusal."""
-    assert CI.refusal(CI.CONNECT) is None and CI.package() is testing
+def test_the_installed_package_serves_its_test_interface_and_its_texts():
+    assert CI.package() is testing
+    assert "wallet_info" in CI.tool_descriptions() and CI.tool_descriptions()["wallet_info"]
 
 
 @needs_package
 def test_the_package_is_found_even_when_another_connect_holds_the_name(monkeypatch, tmp_path):
     """Another module named `connect` earlier on `sys.path` makes the name reach that one. The adapter asks the
-    installed distribution where the real package is, so a run is never refused for a package that is installed,
-    and the tests that drive it never skip for one either."""
+    installed distribution where the real package is, so a run never fails for a package that is installed, and
+    the tests that drive it never skip for one either."""
     other = tmp_path / "connect"
     other.mkdir()
     (other / "__init__.py").write_text("")
@@ -94,14 +93,13 @@ def test_the_package_is_found_even_when_another_connect_holds_the_name(monkeypat
     with pytest.raises(ImportError):
         importlib.import_module("connect.testing")
     found = CI.package()
-    assert hasattr(found, "build") and hasattr(found, "ConnectApp") and CI.refusal(CI.CONNECT) is None
+    assert hasattr(found, "build") and hasattr(found, "ConnectApp")
     assert tmp_path.resolve() not in Path(found.__file__).resolve().parents
 
 
 @needs_package
 def test_a_distribution_that_carries_no_test_interface_is_refused_as_one_to_install(monkeypatch):
-    """The refusal is about the test interface, not about the distribution: an installed package without one
-    cannot serve a trial either, and a run on it is refused before it starts rather than part way in."""
+    """An installed package without the test interface cannot serve a trial: it reads as one to reinstall."""
     monkeypatch.setitem(sys.modules, "connect", sys.modules["connect"])  # restored: binding replaces it
     monkeypatch.setattr(CI, "TESTING", f"{CI.TOP}.not_a_module")
     with pytest.raises(CI.ConnectNotWired, match="not installed"):
@@ -113,7 +111,7 @@ pytestmark = [needs_package, pytest.mark.skipif(shutil.which("anvil") is None, r
 
 @pytest.fixture(scope="module")
 def gnosis():
-    env = ChainEnv(CHAIN, connect_impl=CI.CONNECT)
+    env = ChainEnv(CHAIN)
     yield env
     env.stop()
 

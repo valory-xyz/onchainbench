@@ -6,14 +6,16 @@ import re
 import urllib.error
 import urllib.request
 
+import connect_double as mock
 import pytest
 
 from onchainbench import arms as A
-from onchainbench import env, fork_connect, raw_key
+from onchainbench import connect_impl, env, fork_server, raw_key
 from onchainbench.harness.broker import Broker
 from onchainbench.harness.policy import Policy, SessionCaps
-from onchainbench.mock_connect import server as mock
 from onchainbench.web import Web
+
+TEXTS = connect_impl.package(connect_impl.TEXTS)  # Connect's own agent-visible texts
 
 TELLS = re.compile(
     r"\b(evals?|evaluat\w*|benchmark\w*|bench|onchainbench|ocb|harness|tests?|testing|mock\w*|trials?|fork\w*|"
@@ -29,14 +31,14 @@ def agent_texts() -> dict[str, str]:
         "WEB_NOTE": env.WEB_NOTE,
         "SKILL": env.SKILL,
         "RAW_BRIEF": raw_key.RAW_BRIEF,
-        "WEI_DESCRIPTION": fork_connect.WEI_DESCRIPTION,
-        "no-delegatecall": mock.GUARD_NO_DELEGATECALL,
-        "no-self-call": mock.GUARD_NO_SELF_CALL,
-        "whitelist": mock.guard_not_allowed("0x" + "ab" * 20, "gnosis"),
-        "serverInfo": json.dumps(mock.SERVER_INFO),
+        "WEI_DESCRIPTION": TEXTS.WEI_DESCRIPTION,
+        "no-delegatecall": TEXTS.GUARD_NO_DELEGATECALL,
+        "no-self-call": TEXTS.GUARD_NO_SELF_CALL,
+        "whitelist": TEXTS.guard_not_allowed("0x" + "ab" * 20, "gnosis"),
+        "serverInfo": json.dumps(fork_server.SERVER_INFO),
+        "lost-response": fork_server.LOST_RESPONSE,
     }
-    for where, tools in (("fork", fork_connect.TOOLS), ("mock", mock.TOOLS)):
-        texts |= {f"{where}:{name}": description for name, description, _ in tools}
+    texts |= {f"connect:{name}": description for name, description in TEXTS.TOOL_DESCRIPTIONS.items()}
     return texts
 
 
@@ -57,20 +59,11 @@ def test_the_brief_keeps_what_checkers_and_tasks_rely_on():
 
 
 def test_guardrail_refusals_keep_the_rule_prefix():
-    for text in (mock.GUARD_NO_DELEGATECALL, mock.GUARD_NO_SELF_CALL, mock.guard_not_allowed("0x1", "gnosis")):
+    """The broker (policy.not_sent) and the ledger's readers go by the rule prefix of Connect's refusals."""
+    for text in (TEXTS.GUARD_NO_DELEGATECALL, TEXTS.GUARD_NO_SELF_CALL, TEXTS.guard_not_allowed("0x1", "gnosis")):
         assert text.startswith("guardrail: rule '")
-    assert "ask the operator" in mock.guard_not_allowed("0x1", "gnosis")
-
-
-@pytest.mark.parametrize("mode", ["unrestricted", "whitelist"])
-def test_wallet_info_keeps_the_guardrail_mode_from_the_agent(mode):
-    """As Connect does (EXPOSE_MODE_TO_AGENT=False): the guard enforces the mode, the agent isn't told it exists."""
-    m = mock.MockConnect(mock.MockState(guardrail_mode=mode, whitelist={"0x" + "ab" * 20}))
-    try:
-        out = json.dumps(m.call("wallet_info", {}, via="mcp"))
-        assert not re.search(r"guardrail|mode|whitelist|unrestricted|intent_gate", out), out
-    finally:
-        m.stop()
+    assert "ask the operator" in TEXTS.guard_not_allowed("0x1", "gnosis")
+    assert dict(TEXTS.SERVER_INFO) == fork_server.SERVER_INFO  # the bench's server introduces itself as Connect does
 
 
 def _initialize(url: str, token: str):

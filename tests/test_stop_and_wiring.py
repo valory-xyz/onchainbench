@@ -372,7 +372,7 @@ def test_stopped_envs_build_no_fork(monkeypatch):
     built = []
 
     class Chain:
-        def __init__(self, chain, log_dir, connect_impl):
+        def __init__(self, chain, log_dir):
             built.append(self)
             self.fork, self.stopped = types.SimpleNamespace(client_version="v"), False
 
@@ -390,8 +390,8 @@ def test_stopped_envs_build_no_fork(monkeypatch):
     envs = E.Envs()
 
     class Late(Chain):
-        def __init__(self, chain, log_dir, connect_impl):
-            super().__init__(chain, log_dir, connect_impl)
+        def __init__(self, chain, log_dir):
+            super().__init__(chain, log_dir)
             envs._stopped = True  # stop() ran while this fork started
 
     monkeypatch.setattr(E, "ChainEnv", Late)

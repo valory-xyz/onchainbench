@@ -8,6 +8,7 @@ import re
 import types
 
 import pytest
+from connect_double import LOST_RESPONSE, PRED_MECH, SAFE, MockConnect, MockState
 
 from onchainbench import arms as A
 from onchainbench import raw_key
@@ -15,7 +16,6 @@ from onchainbench.harness.broker import Broker, rest_error
 from onchainbench.harness.connect_client import ConnectClient, ConnectError
 from onchainbench.harness.policy import UNCAPPED, Decision, Policy, SessionCaps, not_sent
 from onchainbench.harness.session import make_policy, start_broker
-from onchainbench.mock_connect.server import LOST_RESPONSE, PRED_MECH, SAFE, MockConnect, MockState
 
 TX = {"chain": "gnosis", "target": "0x" + "ab" * 20, "value": 10**18, "data": "0x"}
 
