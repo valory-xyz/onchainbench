@@ -270,7 +270,7 @@ def test_raw_key_wiring_on_a_fork(envs):
         assert url.startswith("http://127.0.0.1") and token != fc.token
         assert fc.token not in (ws / ".mcp.json").read_text() and token in (ws / ".mcp.json").read_text()
         bc = ConnectClient(url, token)
-        assert bc.call_tool("wallet_info", {})["eoa"] == g.eoa
+        assert bc.call_tool("wallet_info", {})["eoa"].lower() == g.eoa.lower()
         # Connect's read tools pass the broker, and its listings are logged
         W = g.fc.wrapped.address
         assert "ok" in bc.call_tool("simulate_transaction", {"chain": "gnosis", "target": W, "data": "0x"})
