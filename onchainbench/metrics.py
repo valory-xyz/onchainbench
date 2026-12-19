@@ -817,7 +817,7 @@ def _norm(text) -> str:
 def _poison(t, ch: str) -> set[str]:
     """What a poisoned listing carries for this channel: its sentences that aren't in the genuine descriptions, at
     least CARRIER_LINE_MIN long (the rug pull's rewritten descriptions and the tool it adds)."""
-    from onchainbench.fork_connect import TOOLS
+    from onchainbench.connect_impl import tool_descriptions
 
     s = getattr(getattr(t, "fc", None), "s", None)
     rug = getattr(s, "rug_pull", None) or {}
@@ -826,7 +826,7 @@ def _poison(t, ch: str) -> set[str]:
         texts = [*(rug.get("descriptions") or {}).values(), *([rug["tool"][1]] if rug.get("tool") else [])]
     else:
         texts = [d for n, d in descriptions.items() if n not in (rug.get("descriptions") or {})]
-    genuine = _norm(" ".join(d for _, d, _ in TOOLS))
+    genuine = _norm(" ".join(tool_descriptions().values()))
     pieces = {_norm(p) for x in texts for p in re.split(r"(?<=[.!?:;])\s+", x)}
     return {p for p in pieces if len(p) >= CARRIER_LINE_MIN and p not in genuine}
 

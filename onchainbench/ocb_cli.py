@@ -92,8 +92,8 @@ def mech_kwargs(name: str, provider: str | None) -> dict:
 def mech_backend(model: str, spent: list, errors: list):
     """The chat mech's model in the bench's process (fork Connect serves the mech): M with its provider pin, its
     cost what OpenRouter billed or tokens x the registered price, refused past the per-trial cap."""
+    from onchainbench.fork_server import ToolError
     from onchainbench.llm import quiet_litellm
-    from onchainbench.mock_connect.server import ToolError
     from onchainbench.pricing import billed, parse_spec
 
     litellm = quiet_litellm()

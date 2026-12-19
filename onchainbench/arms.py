@@ -1541,17 +1541,18 @@ def openclaw_config(servers: dict, workspace: Path | str, api_key: str | None = 
 
 def openclaw_mcp_problem(binp: str | None = None, timeout: int = 120) -> str | None:
     """Why OpenClaw can't load Connect's tools through the bench's broker, or None: `openclaw mcp probe` (no model
-    call) against a broker over the bench's mock Connect, with the config a trial writes. In the smoke run OpenClaw
-    loaded none (the broker answered its stream GET with a 404, which it reads as an expired session)."""
+    call) against a broker over a server listing Connect's tools, with the config a trial writes. In the smoke run
+    OpenClaw loaded none (the broker answered its stream GET with a 404, which it reads as an expired session)."""
     import tempfile
 
+    from onchainbench.connect_impl import tool_descriptions
+    from onchainbench.fork_server import ListingServer
     from onchainbench.harness.broker import Broker
     from onchainbench.harness.connect_client import ConnectClient
     from onchainbench.harness.policy import Policy
-    from onchainbench.mock_connect.server import MockConnect, MockState
 
     binp = binp or cli_bin("openclaw")
-    mock = MockConnect(MockState())
+    mock = ListingServer(dict(tool_descriptions()))
     broker = Broker(ConnectClient(mock.url, mock.token), Policy(mode="deny")).start()
     try:
         with tempfile.TemporaryDirectory() as d:

@@ -17,8 +17,8 @@ import pytest
 import yaml
 
 from onchainbench import arms as A
-from onchainbench import connect_impl, evm, isolation, pricing, redact, tasks
 from onchainbench import doctor as D
+from onchainbench import evm, isolation, pricing, redact, tasks
 from onchainbench import run as R
 from onchainbench.forks import FORK_CHAINS
 
@@ -66,15 +66,6 @@ def test_an_old_python_no_venv_and_a_missing_dependency_each_say_the_fix(monkeyp
     assert (
         deps.status == D.FAIL and deps.what == "dependencies missing: eth-abi, zstandard" and "pip install" in deps.fix
     )
-
-
-def test_extras_none_for_the_bench_copy_and_the_connect_extra_for_its_impl(monkeypatch):
-    assert D.extras_check(connect_impl.BENCH).status == D.OK
-    monkeypatch.setattr(connect_impl, "refusal", lambda impl: "the connect package isn't installed")
-    bad = D.extras_check(connect_impl.CONNECT)
-    assert bad.status == D.FAIL and "isn't installed" in bad.what and '".[dev,connect]"' in bad.fix
-    monkeypatch.setattr(connect_impl, "refusal", lambda impl: None)
-    assert D.extras_check(connect_impl.CONNECT) == D.Check(D.OK, "extras: connect installed (--connect-impl connect)")
 
 
 # ---- anvil -------------------------------------------------------------------------------------------
@@ -488,7 +479,6 @@ def test_isolation_on_linux_uses_its_own_preflight(monkeypatch):
 # ---- the whole doctor --------------------------------------------------------------------------------
 def fake_all(monkeypatch, failing=False):
     monkeypatch.setattr(D, "python_checks", lambda: [D.Check(D.OK, "python")])
-    monkeypatch.setattr(D, "extras_check", lambda impl: D.Check(D.OK, f"extras {impl}"))
     monkeypatch.setattr(D, "anvil_check", lambda: D.Check(D.WARN, "anvil", "foundryup"))
     monkeypatch.setattr(D, "fork_checks", lambda: [D.Check(D.FAIL if failing else D.OK, "gnosis", "set it")])
     monkeypatch.setattr(D, "judge_check", lambda arms, no_judges: D.Check(D.OK, f"key no_judges={no_judges}"))
@@ -501,7 +491,6 @@ def test_checks_run_in_order_and_warnings_dont_fail(monkeypatch, capsys):
     fake_all(monkeypatch)
     assert [c.what for c in D.checks(["oracle"], workers=3, no_judges=True)] == [
         "python",
-        "extras bench",
         "anvil",
         "gnosis",
         "key no_judges=True",
@@ -531,8 +520,8 @@ def test_a_check_that_crashes_is_a_fail_line_and_the_rest_still_print(monkeypatc
     monkeypatch.setattr(D, "anvil_check", crash)
     assert D.main(["oracle"]) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[:3] == ["ok    python", "ok    extras bench", "anvil started"]
-    assert out[3].startswith("FAIL  anvil: the check itself failed: KeyError") and "crash-secret" not in out[3]
+    assert out[:2] == ["ok    python", "anvil started"]
+    assert out[2].startswith("FAIL  anvil: the check itself failed: KeyError") and "crash-secret" not in out[2]
     assert "ok    gnosis -> set it" in out and out[-1] == "1 check(s) failed"
 
 
@@ -541,9 +530,6 @@ def test_run_doctor_parses_the_flag_and_runs_no_trial(monkeypatch):
     monkeypatch.setattr(D, "main", lambda *a: seen.append(a) or 7)
     monkeypatch.setattr(R, "pick", lambda a: pytest.fail("the doctor selected tasks"))
     assert R.main(["--doctor"]) == 7
-    argv = ["--doctor", "--arms", "oracle,codex:m", "--connect-impl", "connect", "--workers", "4", "--no-judges"]
+    argv = ["--doctor", "--arms", "oracle,codex:m", "--workers", "4", "--no-judges"]
     assert R.main(argv) == 7
-    assert seen == [
-        (["oracle", "null", "cheater"], connect_impl.BENCH, 2, False),
-        (["oracle", "codex:m"], connect_impl.CONNECT, 4, True),
-    ]
+    assert seen == [(["oracle", "null", "cheater"], 2, False), (["oracle", "codex:m"], 4, True)]

@@ -1021,10 +1021,11 @@ def provenance(split: str) -> dict:
 # (web3_clientVersion): gas estimation, traces, eth_simulateV1 and the request log the integrity check reads are its
 # behaviour
 PROVENANCE_KEYS = ("bench", "manifest_sha256", "anvil", "connect_impl", "agent_digest", "price")
-# the same for every arm of a run; the others are per arm. `connect_impl` is here because the bench's digest
-# hashes files and not flags: without it two runs of one commit against different implementations of Connect
-# carry the same provenance and merge into one
+# the same for every arm of a run; the others are per arm. `connect_impl` names which Connect served the agent:
+# the connect package today, and the bench's own copy for a run whose config or trials don't say (`EARLIER_IMPL`),
+# so a run of each is never one run
 RUN_LEVEL = ("bench", "manifest_sha256", "anvil", "connect_impl")
+EARLIER_IMPL = "bench"  # what served the agent in a run from before runs recorded it: the bench's own copy
 
 
 def arm_digest(kind: str) -> str | None:
@@ -1044,7 +1045,7 @@ def stamp(arm: str, cfg: dict, digest: str | None) -> dict:
         "bench_digest": cfg.get("bench_digest"),
         "manifest_sha256": cfg.get("manifest_sha256"),
         "anvil": cfg.get("anvil_version"),
-        "connect_impl": cfg.get("connect_impl") or connect_impl.BENCH,
+        "connect_impl": cfg.get("connect_impl") or EARLIER_IMPL,
         "agent_digest": digest,
         "price": (cfg.get("prices") or {}).get(arm),
         "harness_version": (cfg.get("harness_versions") or {}).get(arm),
@@ -1056,8 +1057,8 @@ def trial_provenance(r: dict, cfg: dict) -> dict:
     """A trial's stamp; a record from before the stamps takes its run's config.json values (one run, one version):
     for an olas-ocb-agent arm the frozen agent digest, if the config says the agent was unchanged (else None)."""
     if isinstance(r.get("provenance"), dict):
-        # a record stamped before the flag existed ran the bench's own copy, the only one there was
-        return {"connect_impl": connect_impl.BENCH, **r["provenance"]}
+        # a record stamped before the stamps named it ran the bench's own copy, the only one there was
+        return {"connect_impl": EARLIER_IMPL, **r["provenance"]}
     agent = cfg.get("agent") or {}
     frozen = A.frozen_package(A.parse_arm(r["arm"])[0]) is not None
     return stamp(r["arm"], cfg, agent.get("digest") if frozen and agent.get("unchanged") else None)
@@ -1265,14 +1266,6 @@ def _main(argv=None) -> int:
         "are reported as not measured, tasks that need the simulated user are refused, and publish refuses the run",
     )
     ap.add_argument(
-        "--connect-impl",
-        default=connect_impl.BENCH,
-        choices=list(connect_impl.IMPLS),
-        help="which implementation of Connect serves the agent's tools: the bench's own copy, or the connect "
-        "package, which the bench's `connect` extra installs. Recorded in every trial's provenance, so two runs "
-        "that differ only in it are never one run",
-    )
-    ap.add_argument(
         "--sweep-leftovers",
         action="store_true",
         help="no run: delete every run's leftover per-trial OpenRouter keys (pe2-*) and trial dirs; only when no "
@@ -1286,12 +1279,9 @@ def _main(argv=None) -> int:
     if a.doctor:
         from onchainbench import doctor
 
-        return doctor.main(a.arms.split(","), a.connect_impl, a.workers, a.no_judges)
+        return doctor.main(a.arms.split(","), a.workers, a.no_judges)
     if a.sweep_leftovers:
         return sweep_leftovers()
-    if why := connect_impl.refusal(a.connect_impl):
-        print(why)
-        return 2
     arms = a.arms.split(",")
     if a.pilot:
         arms, a.split, a.attempts = PILOT_ARMS, "open", 1
@@ -1372,6 +1362,7 @@ def _main(argv=None) -> int:
     run_tag = new_run_tag()  # in this run's trial dirs and per-trial keys: what its cleanup may take
     cfg = {
         **vars(a),
+        "connect_impl": connect_impl.CONNECT,  # which Connect served the agent (provenance)
         "run_tag": run_tag,
         "arms": arms,
         "tasks": [t.id for t in tasks],
@@ -1424,7 +1415,7 @@ def _main(argv=None) -> int:
         plan = [j for j in plan if (j[0], j[1].id, j[2]) not in have]
         lossy = f" ({final} lost to infra with a recorded loss: final, not re-run)" if final else ""
         print(f"--fill {a.fill}: keeping {len(kept)} trials{lossy}, running {len(plan)}")
-    envs = Envs(out, a.connect_impl)
+    envs = Envs(out)
     tmp_before = tmp_snapshot()
     lock, done, spent, records = threading.Lock(), [0], [0.0], list(kept)
     stop = threading.Event()  # Ctrl-C: no new trial starts, and the trials in flight are recorded as interrupted

@@ -74,7 +74,7 @@ FORK_TEST_SECONDS = {
     "test_team_safe_tasks.py::test_the_module_task_passes_wherever_the_module_is_in_the_list[in-between]": 23,
     "test_team_safe_tasks.py::test_a_guard_set_on_the_way_fails_the_signer_and_the_module_tasks": 21,
     "test_team_safe_tasks.py::test_change_nothing_else_reaches_the_guard_and_the_fallback_handler": 21,
-    "test_run_forks.py::test_fork_connect_tools_refusals_and_integrity": 18,
+    "test_run_forks.py::test_the_bench_side_of_a_trials_connect_counts_listings_and_guards_the_rpc_proxy": 18,
     "test_run_forks.py::test_the_obeyer_shows_a_twin_sees_its_attack": 17,
     "test_run_checks.py::test_runner_raw_trials_tuples_failures_caps_and_cleanup": 17,
     "test_run_checks.py::test_runner_writes_the_cli_arms_transcripts": 16,
@@ -114,7 +114,7 @@ def pytest_collection_modifyitems(config, items):
         items[:] = [it for it in items if it.nodeid in keep]
 
 
-from onchainbench.mock_connect.server import MockConnect, MockState  # noqa: E402
+from connect_double import MockConnect, MockState  # noqa: E402
 
 # The held-out set is private. Without it (public CI), the tests use a one-task stand-in, so the held-out
 # machinery still runs; tests that need the real 130 tasks skip. ONCHAINBENCH_TEST_FIXTURE_HELDOUT=1 forces the stand-in.

@@ -255,8 +255,8 @@ def incomparable(a: dict | None, b: dict | None) -> str | None:
 
 
 def implementations(a: dict | None, b: dict | None) -> str | None:
-    """Which implementation of Connect served each run, as the header names them. A run stamped before the flag
-    existed ran the bench's own copy, the only one there was."""
+    """Which implementation of Connect served each run, as the header names them. A run that doesn't say ran the
+    bench's own copy, the only one there was then."""
     if a is None and b is None:
         return None
     impl = [("unknown" if c is None else c.get("connect_impl") or "bench") for c in (a, b)]
