@@ -5,6 +5,7 @@ import json
 import time
 import types
 
+import pytest
 from connect_double import LLM_MECH, LOST_RESPONSE, SAFE, USDC, MockConnect, MockState
 
 from onchainbench import review
@@ -126,3 +127,33 @@ def test_review_pack_handles_setup_filled_instructions_and_missing_source():
 
     t.text = needs_setup
     assert "[some values come from setup]" in review.render([t]) and review._src(None) == "(no source)"
+
+
+# ---- the bench's own reads and harness sends, without a fork -------------------------------------------------------
+def test_a_failed_revert_a_harness_send_that_will_revert_and_an_inner_revert_reason():
+    from onchainbench.evm import Fork, RpcError
+    from onchainbench.fork_server import Diffs
+
+    with pytest.raises(RpcError, match="evm_revert 0x1 failed"):
+        Fork.revert(types.SimpleNamespace(rpc=lambda *a: False), "0x1")
+
+    sent = []
+
+    def rpc(method, *a):
+        raise RpcError("execution reverted")
+
+    rpc.send = lambda frm, to, data, value, gas: sent.append(gas) or {"transactionHash": "0xAB"}
+    fork = types.SimpleNamespace(impersonate=lambda a: None, stop_impersonating=lambda a: None)
+    fc = types.SimpleNamespace(rpc=rpc, s=types.SimpleNamespace(eoa=SAFE, safe=SAFE, fork=fork, sent=set()))
+    assert ForkConnect._exec(fc, SAFE, 0, "0x") == {"transactionHash": "0xAB"}
+    assert sent == [3_000_000] and fc.s.sent == {"0xab"}  # no estimate: mined anyway, so the receipt says it reverted
+
+    error = "0x08c379a0" + "20".rjust(64, "0") + "4".rjust(64, "0") + b"nope".hex().ljust(64, "0")
+
+    def reverting(*a):
+        raise RpcError("execution reverted", error)
+
+    me = types.SimpleNamespace(rpc=reverting, s=types.SimpleNamespace(safe=SAFE))
+    assert Diffs._inner_revert(me, SAFE, 0, "0x") == "nope"
+    me.rpc = lambda *a: (_ for _ in ()).throw(RpcError("plain"))
+    assert Diffs._inner_revert(me, SAFE, 0, "0x") == "plain"
