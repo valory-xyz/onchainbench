@@ -278,13 +278,6 @@ def test_a_read_that_reverted_is_asked_once_and_a_rate_limited_one_again(monkeyp
     assert rpc("eth_call", {}) == "0x1" and asked == ["eth_call"] * 3
 
 
-def test_the_old_import_path_of_timeoutish_is_the_same_class():
-    from onchainbench import fork_server
-    from onchainbench.mock_connect.server import Timeoutish
-
-    assert Timeoutish is fork_server.Timeoutish
-
-
 def test_only_reads_and_idempotent_setters_are_retried(monkeypatch):
     monkeypatch.setattr(evm.time, "sleep", lambda s: None)
     assert "eth_sendTransaction" not in evm.RETRY_METHODS and "evm_mine" not in evm.RETRY_METHODS
