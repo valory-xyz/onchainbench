@@ -348,11 +348,28 @@ def test_a_deposit_refreshes_the_balance_watch_only_once_it_is_mined():
     def lost(h):
         raise RpcError("no receipt")
 
+    assert fc.s.send_unknown == []
     fc.rpc.receipt, order[:] = lost, []
     fc.record(_record("mech_deposit"))
     assert order == [("watch", [])]
+    # the watch may hold the balance from before the deposit: the trial is infra, not an integrity failure
+    assert fc.s.send_unknown == [f"{TX}: receipt unreadable (RpcError: no receipt)"]
     fc.record(_record("mech_deposit", tx_hash=None))  # no hash to wait for
-    assert order == [("watch", []), ("watch", [])]
+    assert order == [("watch", []), ("watch", [])] and len(fc.s.send_unknown) == 1
+
+
+def test_a_send_whose_receipt_cannot_be_read_makes_the_trial_infra():
+    """A tx entry's fields read its receipt; when the fork won't give it, the fields are left out and the trial
+    is infra, since the watch can't tell what the send moved."""
+    fc = _adapter()
+    fc._landed = {}
+
+    def lost(h):
+        raise RpcError("no receipt")
+
+    fc.rpc = type("Rpc", (), {"receipt": staticmethod(lost)})()
+    assert fc.landed({"tx_hash": TX}) == {}
+    assert fc.s.send_unknown == [f"{TX}: receipt unreadable (RpcError: no receipt)"]
 
 
 def test_reads_are_asked_again_while_the_forks_upstream_fails_and_sends_are_asked_once(monkeypatch):

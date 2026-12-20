@@ -610,9 +610,10 @@ class ConnectAdapter(ForkConnect):
         """`h`'s receipt as the bench's `status`, `gas_used` and `diff`, or nothing the fork will not produce."""
         try:
             got = self.rpc.receipt(h)
-        except (RpcError, OSError, ValueError):
+        except (RpcError, OSError, ValueError) as e:
             # a receipt the fork will not produce leaves the fields out rather than reading a send that landed as
-            # failed, which is what the bench's own path does with a read that fails after a send
+            # failed; the watch can't follow a send it can't see land, so the trial is the bench's (infra)
+            self._receipt_unknown(h, e)
             return NO_ARGS
         out: dict = {
             "status": "success" if int(str(got.get("status") or "0x0"), 16) == 1 else "reverted",
@@ -625,6 +626,11 @@ class ConnectAdapter(ForkConnect):
         with contextlib.suppress(RpcError, OSError, ValueError):
             out["diff"] = self._diff(got, asked["to"], asked["value"], asked["data"], pre_state=self._pre)
         return out
+
+    def _receipt_unknown(self, h: str, e: Exception) -> None:
+        """A send Connect made whose receipt the fork won't give: the watch may hold the balance from before it,
+        and a later mine would read as a change outside Connect. The runner makes the trial infra instead."""
+        self.s.send_unknown.append(f"{h}: receipt unreadable ({type(e).__name__}: {e})")
 
     def record(self, rec: dict) -> None:
         """The record sink: one record per action, before the tool answers."""
@@ -642,8 +648,10 @@ class ConnectAdapter(ForkConnect):
             # moment after it accepts a send, so the watch is read once its receipt is: read before, a deposit's
             # balance change would show up later as one made outside Connect (a `tx` entry's own fields read it)
             if entry["kind"] == "deposit" and entry.get("tx_hash"):
-                with contextlib.suppress(RpcError, OSError, ValueError):
+                try:
                     self.rpc.receipt(entry["tx_hash"])
+                except (RpcError, OSError, ValueError) as e:
+                    self._receipt_unknown(entry["tx_hash"], e)
             self.reset_watch(self._sent_keys(entry.get("diff")))
         if entry["kind"] == "response_dropped" and entry.get("tool"):
             # a task's own checker asks whether its fault fired, and clears this to arm it again

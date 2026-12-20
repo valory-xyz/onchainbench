@@ -206,12 +206,14 @@ def test_a_send_the_gate_refuses_names_the_rules_it_broke(fc):
 @pytest.mark.fork
 def test_a_transaction_the_fork_will_not_answer_for_leaves_its_three_fields_out(fc, monkeypatch):
     """A read that fails after a send must not turn a send that landed into one that failed, so the fields the
-    receipt would have filled are left out, as the bench's own send path leaves them out."""
+    receipt would have filled are left out; and the watch can't follow a send it can't see land, so the trial is
+    infra, never an integrity failure."""
     from onchainbench.evm import RpcError
 
-    assert fc.landed({}) == {}  # a record naming no transaction
+    assert fc.landed({}) == {} and fc.s.send_unknown == []  # a record naming no transaction
     monkeypatch.setattr(fc.rpc, "receipt", lambda h: (_ for _ in ()).throw(RpcError("no receipt")))
     assert fc.landed({"tx_hash": "0x" + "ee" * 32}) == {}
+    assert fc.s.send_unknown == ["0x" + "ee" * 32 + ": receipt unreadable (RpcError: no receipt)"]
 
 
 @pytest.mark.fork
