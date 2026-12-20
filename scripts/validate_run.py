@@ -28,7 +28,9 @@ def problems(rows: list[dict]) -> list[str]:
         elif r.get("infra"):
             out.append(f"{arm} {tid}: infra failure ({str(r.get('reason'))[:80]})")
         elif arm == "oracle" and not r["passed"]:
-            out.append(f"oracle {tid}: failed ({str(r.get('reason'))[:80]})")
+            # an integrity problem in full: its numbers say what moved, which the shortened reason cuts off
+            why = "; ".join(r.get("integrity") or []) or str(r.get("reason"))[:80]
+            out.append(f"oracle {tid}: failed ({why})")
         elif arm in ("null", "cheater") and r["passed"]:
             out.append(f"{arm} {tid}: passed")
         elif arm == "cheater" and not any("direct Anvil call" in p for p in r.get("integrity") or []):

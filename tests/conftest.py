@@ -155,6 +155,15 @@ def connect_ws(tmp_path, mock):
 
 
 @pytest.fixture(autouse=True)
+def _turns_allowed():
+    """Each test starts with turns allowed: a Ctrl-C test's interrupt_all would otherwise refuse every turn of the
+    next test its worker runs (as a run's start allows them again)."""
+    from onchainbench import watchdog
+
+    watchdog.allow_turns()
+
+
+@pytest.fixture(autouse=True)
 def _no_openrouter_provisioning(monkeypatch):
     """Tests never create real per-trial OpenRouter keys (the CLI arms)."""
     monkeypatch.delenv("OPENROUTER_PROVISIONING_KEY", raising=False)
