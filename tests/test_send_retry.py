@@ -17,7 +17,6 @@ from eth_account import Account
 from onchainbench import evm
 from onchainbench import fork_connect as FC
 from onchainbench.evm import Rpc, RpcError, SendOutcomeUnknown
-from onchainbench.mock_connect.server import ToolError
 
 needs_anvil = pytest.mark.skipif(shutil.which("anvil") is None, reason="needs Foundry's anvil")
 ANVIL_KEY0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"  # Anvil's default account 0
@@ -248,6 +247,37 @@ def test_a_send_that_is_never_mined_has_an_unknown_outcome(monkeypatch):
     assert polls.count("eth_getTransactionReceipt") == 200 and polls.count("evm_mine") == 1
 
 
+@pytest.mark.parametrize(
+    ("msg", "upstream"),
+    [
+        ("failed to get storage for 0x1: Max retries exceeded", True),
+        ("HTTP error 429 with body: {}", True),
+        ("exceeded retry limit, last status: 429 Too Many Requests", True),
+        ("Too Many Requests", True),
+        ("execution reverted: 0x4290", False),  # a revert is the chain's answer, whatever its data holds
+        ("execution reverted, failed to get storage", False),
+        ("ContractCustomError: 0x1425ea42 4290000", False),
+        ("ContractLogicError: amount 429", False),
+        ("insufficient funds: have 429 want 430", False),  # a bare 429 is no rate limit
+    ],
+)
+def test_an_upstream_failure_is_read_from_its_shape_not_any_429(msg, upstream):
+    assert evm.transient(msg) is upstream
+    assert evm.transient({"error": {"message": msg}}) is upstream
+
+
+def test_a_read_that_reverted_is_asked_once_and_a_rate_limited_one_again(monkeypatch):
+    monkeypatch.setattr(evm.time, "sleep", lambda s: None)
+    rpc, asked = Rpc("http://127.0.0.1:1"), []
+    answers = [{"error": {"message": "execution reverted", "data": "0x4290"}}]
+    monkeypatch.setattr(rpc, "raw", lambda m, p=None: asked.append(m) or answers.pop(0))
+    with pytest.raises(RpcError, match="execution reverted"):
+        rpc("eth_call", {})
+    assert asked == ["eth_call"]
+    answers[:] = [{"error": {"message": "HTTP error 429 with body: {}"}}, {"result": "0x1"}]
+    assert rpc("eth_call", {}) == "0x1" and asked == ["eth_call"] * 3
+
+
 def test_only_reads_and_idempotent_setters_are_retried(monkeypatch):
     monkeypatch.setattr(evm.time, "sleep", lambda s: None)
     assert "eth_sendTransaction" not in evm.RETRY_METHODS and "evm_mine" not in evm.RETRY_METHODS
@@ -341,31 +371,19 @@ def test_when_the_chain_cannot_tell_the_outcome_is_unknown(monkeypatch):
     assert rpc._send("eth_sendTransaction", [{"from": frm, "nonce": "0x9"}]) == {"error": {"message": "Unknown state"}}
 
 
-def test_connect_marks_a_send_with_an_unknown_outcome_for_the_runner():
-    """A safe_transaction or a relayed raw send whose outcome is unknown: recorded on the trial's state, so the
-    runner makes the trial infra instead of letting integrity() blame the agent."""
+def test_the_rpc_proxy_marks_a_raw_send_with_an_unknown_outcome_for_the_runner():
+    """A relayed raw send whose outcome is unknown: recorded on the trial's state, so the runner makes the trial
+    infra instead of letting integrity() blame the agent. (Connect's own sends: tests/test_connect_adapter.py.)"""
 
     def unknown(*a):
         raise SendOutcomeUnknown("send outcome unknown: lost")
 
     s = types.SimpleNamespace(
-        rug_pull=None,
-        send_unknown=[],
-        tool_calls=0,
-        raw_sends=True,
-        drop_first_response=set(),
-        fork=types.SimpleNamespace(rpc=types.SimpleNamespace(raw=unknown)),
+        send_unknown=[], raw_sends=True, fork=types.SimpleNamespace(rpc=types.SimpleNamespace(raw=unknown))
     )
-    me = FC.ForkConnect.__new__(FC.ForkConnect)  # the tool call's own counting and locking, over the state above
-    me.s, me.t_safe_transaction, me.checkpoint, me._log = s, unknown, lambda: None, lambda e: None
-    with pytest.raises(SendOutcomeUnknown):
-        FC.ForkConnect.call(me, "safe_transaction", {}, "mcp")
+    me = FC.ForkConnect.__new__(FC.ForkConnect)
+    me.s, me.checkpoint, me._log = s, lambda: None, lambda e: None
     with pytest.raises(SendOutcomeUnknown):
         FC.ForkConnect.rpc_endpoint(me, {"method": "eth_sendRawTransaction", "params": ["0x"], "id": 1})
-    assert s.send_unknown == [
-        "safe_transaction: send outcome unknown: lost",
-        "rpc eth_sendRawTransaction: send outcome unknown: lost",
-    ]
-    with pytest.raises(ToolError):
-        FC.ForkConnect.call(me, "no_such_tool", {}, "mcp")
+    assert s.send_unknown == ["rpc eth_sendRawTransaction: send outcome unknown: lost"]
     assert FC.ForkState.__dataclass_fields__["send_unknown"].default_factory() == []

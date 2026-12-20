@@ -39,8 +39,25 @@ TRANSIENT = (
     "failed to get block",
     "error sending request",
     "database error",  # Anvil's fork database failing to fetch upstream state (a mine's system calls included)
-    "429",
 )
+# a rate limit, read as an HTTP status: a bare "429" also turns up inside revert data, addresses and amounts
+RATE_LIMITED = re.compile(r"\bHTTP (?:error|status)?:? ?429\b|\bstatus:? 429\b|\bToo Many Requests\b", re.I)
+# the chain's own answer about a call (a revert, a custom error): never the upstream failing, whatever it carries
+REVERTED = ("execution reverted", "ContractLogicError", "ContractCustomError", "reverted with")
+TRANSIENT_TRIES = 6  # asks of a read whose error is one of these, 0.5 s more apart each time
+
+
+def reverted(msg: str) -> bool:
+    """Whether an error's text is the chain reverting the call (a revert reason or a custom error's data)."""
+    return any(k in msg for k in REVERTED)
+
+
+def transient(out: dict | str) -> bool:
+    """Whether a JSON-RPC answer (or an error's text) is a fork's upstream failing, which an ask again can clear."""
+    msg = out if isinstance(out, str) else str((out.get("error") or {}).get("message", ""))
+    if reverted(msg):
+        return False
+    return any(k in msg for k in TRANSIENT) or bool(RATE_LIMITED.search(msg))
 
 
 # Methods that change a fork's state without the agent's Safe or EOA signing anything, or that send as an account the
@@ -289,7 +306,7 @@ class Rpc:
                     return {"jsonrpc": "2.0", "id": None, "result": h}
                 raise SendOutcomeUnknown(f"send outcome unknown: {why}, and it isn't on the chain yet") from e
             msg = str((out.get("error") or {}).get("message", ""))
-            if attempt == 5 or not any(k in msg for k in TRANSIENT):
+            if attempt == 5 or not transient(msg):
                 return out
             if (h := self._landed(mark, f"{method} failed with {msg!r}")) is not None:
                 return {"jsonrpc": "2.0", "id": out.get("id"), "result": h}
@@ -332,11 +349,10 @@ class Rpc:
         # a fork's upstream archive RPC may hit a node without the state. An error reply means the node did nothing
         # (no block mined, no time advanced), so any method is asked again; sends retry inside `_send`, which also
         # checks the chain first. Only a lost answer is limited to RETRY_METHODS (`raw`).
-        tries = 1 if method in SEND_METHODS else 6
+        tries = 1 if method in SEND_METHODS else TRANSIENT_TRIES
         for attempt in range(tries):
             out = self.raw(method, list(params))
-            msg = str((out.get("error") or {}).get("message", ""))
-            if attempt == tries - 1 or not any(k in msg for k in TRANSIENT):
+            if attempt == tries - 1 or not transient(out):
                 break
             time.sleep(0.5 * (attempt + 1))
         if "error" in out:

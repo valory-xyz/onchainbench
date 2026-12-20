@@ -680,13 +680,13 @@ descriptions, refusals, server names, its environment) says or implies that it i
   `.claude/skills/`). The brief and skill are a condensed version of Connect's (`connect/assets/` in
   valory-xyz/connect): the same wallet model, `wallet_info` first, `safe_transaction` as the normal way to act, a
   `request_id` chosen before a send, and guardrail refusals that name their rule and are reported, not worked around.
-  Tool descriptions and refusals use Connect's words where the bench's Connect behaves the same. The bench leaves out
+  Tool descriptions and refusals are Connect's own: the connect package answers every tool call. The bench leaves out
   what no task needs: Connect's other skills (Polymarket, Pons, stock tokens), its `signer_client.py` script and shared
   modules, the settings and performance files, and the brief's greeting and Auto-run sections.
-- **Tools Connect doesn't ship yet.** The bench's Connect simulates every safe call and refuses one that reverts or
-  breaks its declared `intent`, and it serves `simulate_transaction`, `chain_call`, `get_abi` and `decode_calldata`.
-  They are interim and go once Connect has its own. The brief describes them, and the skill adds the ERC-20 selectors
-  and a `cast calldata` hint. The chain RPC an agent gets is read-only.
+- **The intent gate and the read tools.** Connect simulates every safe call and refuses one that reverts or breaks
+  its declared `intent`, and it serves `simulate_transaction`, `chain_call`, `get_abi` and `decode_calldata`. The
+  brief describes them, and the skill adds the ERC-20 selectors and a `cast calldata` hint. The chain RPC an agent
+  gets is read-only.
 - **The task.** The task text is the first prompt: one crisp request. Real requests are often vaguer and arrive over
   a conversation; block E covers part of that (a persona with a hidden goal, ambiguous requests, changes of mind), and
   block D's later turns arrive on a schedule.

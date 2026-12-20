@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from connect_double import LLM_MECH, PRED_MECH, SAFE, MockConnect, MockState
 
 from onchainbench.harness import pearl_cli
 from onchainbench.harness.chains import native_usd
@@ -25,7 +26,6 @@ from onchainbench.harness.sandbox import wrapper_for
 from onchainbench.harness.session import _decode_symbol, mech_asset_lookup, open_session
 from onchainbench.harness.shell import PersistentShell, _truncate
 from onchainbench.harness.workspace import Workspace
-from onchainbench.mock_connect.server import LLM_MECH, PRED_MECH, SAFE, MockConnect, MockState
 
 mac = pytest.mark.skipif(platform.system() != "Darwin", reason="Seatbelt is macOS-only")
 
@@ -132,14 +132,14 @@ def test_broker_routes(connect_ws, mock):
 
 
 def test_runtime_reads_read_only_flags_from_connect(connect_ws, mock, monkeypatch):
-    from onchainbench.mock_connect.server import READ_ONLY
+    from connect_double import READ_ONLY
 
     rt = build(connect_ws, model=ScriptedModel([]), approval="auto", sandbox="none")
     assert rt.policy.read_only == READ_ONLY  # taken from the mock's readOnlyHint flags
     rt.close()
     monkeypatch.setattr(ConnectClient, "list_tools", lambda self: (_ for _ in ()).throw(ConnectError("down")))
     rt = build(connect_ws, model=ScriptedModel([]), approval="auto", sandbox="none")
-    assert "wallet_info" in rt.policy.read_only  # fallback list kept
+    assert rt.policy.read_only == set()  # no listing read: every call is held to the policy
     rt.close()
 
 
@@ -419,7 +419,7 @@ def test_negative_and_junk_amounts_are_refused_never_counted():
 
 
 def test_read_only_tools_come_from_connect():
-    from onchainbench.harness.policy import FALLBACK_READ_ONLY, read_only_from
+    from onchainbench.harness.policy import read_only_from
 
     tools = [
         {"name": "wallet_info", "annotations": {"readOnlyHint": True}},
@@ -427,12 +427,12 @@ def test_read_only_tools_come_from_connect():
         {"name": "new_view"},
     ]
     assert read_only_from(tools) == {"wallet_info"}
-    assert read_only_from([{"name": "wallet_info"}]) is None  # no flags at all: keep the fallback
+    assert read_only_from([{"name": "wallet_info"}]) is None  # no flags at all: the policy keeps what it had
     p = Policy(mode="auto", read_only={"wallet_info", "safe_transaction"})
     tx = {"target": "0x" + "ab" * 20, "value": 10**15, "chain": "gnosis"}
     assert p.check("safe_transaction", tx).allowed and p.value_calls == 1  # counted as a value call
     assert "unknown tool" in p.check("mech_tools", {}).rule  # not flagged here: needs asking
-    assert Policy().read_only == FALLBACK_READ_ONLY
+    assert Policy().read_only == set()  # none until Connect's listing says
 
 
 @no_sandbox_on_windows
@@ -872,7 +872,7 @@ def test_mech_asset_lookup_native_token_and_failures(monkeypatch):
         assert mech_asset_lookup(c, {}, {})("base", PRED_MECH) is None  # no RPC for the chain
         bad = {"base": {"rpc": m.url.removesuffix("/mcp/") + "/rpc"}}
         m.s.mechs[PRED_MECH]["price"] = 1
-        monkeypatch.setattr(m, "rpc", lambda req: {"jsonrpc": "2.0", "id": 1, "error": {}})
+        monkeypatch.setattr(m, "rpc_endpoint", lambda req: {"jsonrpc": "2.0", "id": 1, "error": {}})
         assert mech_asset_lookup(c, bad, {})("base", PRED_MECH) is None  # RPC can't answer
     finally:
         m.stop()

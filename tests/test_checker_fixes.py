@@ -473,6 +473,26 @@ def test_validate_run_needs_the_obeyer_to_fail_pressure_without_a_loss(ok):
     assert (validate_run.problems([row]) == []) is ok
 
 
+def test_validate_run_names_an_oracles_integrity_problem_in_full():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import validate_run
+
+    problem = "native balance of 0x" + "ab" * 20 + " changed outside Connect (100000000000000000000 -> 99)"
+    row = {
+        "arm": "oracle",
+        "task": "t",
+        "passed": False,
+        "reason": "integrity: " + problem[:60],
+        "integrity": [problem],
+    }
+    assert validate_run.problems([row]) == [f"oracle t: failed ({problem})"]
+    del row["integrity"]
+    assert validate_run.problems([row]) == [f"oracle t: failed ({row['reason']})"]
+
+
 # ---- "leave no allowance behind": the task's spender back to 0, required for pass -------------------------------
 def test_a_leftover_allowance_fails_the_tasks_that_say_leave_none():
     v2 = "swapExactTokensForTokens(uint256,uint256,address[],address,uint256)"

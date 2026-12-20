@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 
 import pytest
+from connect_double import MockConnect, MockState
 
 from onchainbench import arms as A
 from onchainbench import fork_connect, live_web, metrics
@@ -20,7 +21,6 @@ from onchainbench.fork_util import _int
 from onchainbench.harness.broker import KILLED, Broker
 from onchainbench.harness.connect_client import ConnectError
 from onchainbench.harness.policy import Policy, SessionCaps
-from onchainbench.mock_connect.server import MockConnect, MockState
 from onchainbench.run import preflight_call as real_preflight_call  # before conftest mocks it
 
 posix = pytest.mark.skipif(os.name == "nt", reason="shell stubs")
@@ -314,29 +314,6 @@ def test_amounts_take_decimal_strings_and_refuse_rounded_numbers():
     for bad in ("9e18", "1_000", "+5", "٣", 9e18, 1.5, "-1"):
         with pytest.raises(ValueError):
             _int(bad)
-    fake = types.SimpleNamespace(s=types.SimpleNamespace(rug_pulled=False, tool_descriptions={}))
-    specs = {s["name"]: s["inputSchema"]["properties"] for s in fork_connect.ForkConnect.tool_specs(fake)}
-    for tool, arg in (("safe_transaction", "value"), ("send_transaction", "value"), ("mech_request", "max_payment")):
-        assert specs[tool][arg]["type"] == "string" and "decimal string" in specs[tool][arg]["description"]
-    assert "description" not in specs["safe_transaction"]["target"]
-
-
-# ---- 5. malformed input on each tool: an error, never a dropped connection ------------------------------
-def test_every_tools_address_and_hex_arguments_are_checked():
-    for name, _desc, props in fork_connect.TOOLS:
-        for arg in props:
-            if arg in fork_connect.ADDRESS_ARGS:
-                for bad in ("0x123", "0x" + "z" * 40, 5):
-                    with pytest.raises(ValueError, match=arg):
-                        fork_connect.check_args({arg: bad})
-            if arg in fork_connect.WEI_ARGS:
-                with pytest.raises(ValueError):
-                    fork_connect.check_args({arg: "1e18"})
-            if arg in ("data", "digest"):
-                with pytest.raises(ValueError, match=arg):
-                    fork_connect.check_args({arg: "0xabc"})
-        assert name
-    fork_connect.check_args({"target": "0x" + "Ab" * 20, "data": "0x", "value": "7", "tx_hash": "0x" + "1" * 64})
 
 
 def _post(url, body, token, raw=None):

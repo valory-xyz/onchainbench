@@ -148,7 +148,7 @@ def test_a_fork_whose_log_went_silent_is_rebuilt_on_the_same_slot(monkeypatch):
     made = []
 
     class Env:
-        def __init__(self, chain, log_dir, connect_impl):
+        def __init__(self, chain, log_dir):
             self.fork = types.SimpleNamespace(logging_on=lambda: self.logs, client_version="anvil/v1.9.0")
             self.logs = True
             made.append(self)
@@ -455,14 +455,17 @@ def test_merge_refuses_shards_on_different_anvil_builds_and_keeps_each_forks_bui
 
 # ---- steps are reported, not limited -------------------------------------------------------------
 def test_connect_counts_tool_calls_and_never_refuses_for_their_number():
+    """Calls arrive on the server's threads: every one is counted, and none is refused for the count."""
+    import threading
+
     fc = FC.ForkConnect.__new__(FC.ForkConnect)
-    fc.s = types.SimpleNamespace(tool_calls=0, rug_pull=None, drop_first_response=set(), dropped=set())
-    fc.t_wallet_info = lambda a: {"ok": True}
-    assert all(fc.call("wallet_info", {}, via="mcp") == {"ok": True} for _ in range(600))
+    fc.s = types.SimpleNamespace(tool_calls=0)
+    threads = [threading.Thread(target=lambda: [fc.counted() for _ in range(150)]) for _ in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
     assert fc.s.tool_calls == 600
-    with pytest.raises(FC.ToolError, match="unknown tool"):
-        fc.call("nope", {}, via="mcp")
-    assert fc.s.tool_calls == 600  # an unknown tool isn't a tool call
 
 
 def test_every_harness_gets_the_same_step_limit():
@@ -635,7 +638,7 @@ def test_the_port_scan_pattern_leaves_ordinary_text_alone(text):
 def test_event_topics_and_slots_are_their_keccaks():
     from eth_utils import keccak
 
-    from onchainbench.interim import intent_gate as G
+    from onchainbench import fork_server as G
 
     pinned = {  # computed once with keccak and written down: the code computes them, this pins the result
         "Transfer(address,address,uint256)": "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",

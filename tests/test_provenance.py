@@ -150,7 +150,7 @@ def test_every_trial_is_stamped_and_fill_refuses_other_versions(tmp_path, monkey
     monkeypatch.setattr(
         R,
         "Envs",
-        lambda out, impl: types.SimpleNamespace(stop=lambda: None, restarts=0, client_versions=forks, impl=impl),
+        lambda out: types.SimpleNamespace(stop=lambda: None, restarts=0, client_versions=forks),
     )
     monkeypatch.setattr(R, "anvil_version", lambda: "anvil/v1.9.0")
     assert R.main(["--arms", "oracle", "--tasks", task.id, "--run", "prev"]) == 0
@@ -162,12 +162,12 @@ def test_every_trial_is_stamped_and_fill_refuses_other_versions(tmp_path, monkey
         "bench_digest": "code-1",
         "manifest_sha256": None,
         "anvil": "anvil/v1.9.0",  # the trial's fork's build, the run's when the trial had no fork
-        "connect_impl": "bench",  # which implementation of Connect served the agent
+        "connect_impl": "connect",  # Connect's own server served the agent
         "agent_digest": None,
         "price": None,
         "harness_version": None,  # the version probe is stubbed in tests
     }
-    assert cfg["connect_impl"] == "bench"
+    assert cfg["connect_impl"] == "connect"
     # --fill from the same versions keeps the trial
     assert R.main(["--arms", "oracle", "--tasks", task.id, "--run", "again", "--fill", "prev"]) == 0
     assert "keeping 1 trials, running 0" in capsys.readouterr().out
@@ -185,8 +185,8 @@ def test_every_trial_is_stamped_and_fill_refuses_other_versions(tmp_path, monkey
 
 
 def test_runs_against_different_connect_implementations_are_never_one_run(tmp_path, monkeypatch):
-    """The bench digest hashes files, not flags, so without this two runs of one commit that differ only in which
-    implementation of Connect served the agent would carry the same provenance and merge into one."""
+    """Earlier runs were served by the bench's own copy of Connect; a run on Connect's own server never merges
+    with one of them."""
     monkeypatch.setattr("onchainbench.stats.summarize", lambda rs: {})
     stamp = {"bench_digest": "code-1", "manifest_sha256": "m-c", "agent_digest": "d", "price": None}
 

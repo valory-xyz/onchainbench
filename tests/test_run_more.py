@@ -18,8 +18,8 @@ from onchainbench import run as R
 from onchainbench.env import ChainEnv, Envs
 from onchainbench.evm import Fork, Rpc, RpcError, calldata, checksum
 from onchainbench.fork_connect import LLM_MECH, PRED_MECH
+from onchainbench.fork_server import _log_delta
 from onchainbench.harness.connect_client import ConnectClient, ConnectError
-from onchainbench.interim.intent_gate import _log_delta
 from onchainbench.tasks import base, block_c, block_e, block_f
 
 E18 = 10**18
@@ -97,7 +97,7 @@ def test_rpc_client_errors_retries_and_receipts(monkeypatch):
 
 
 def test_log_delta_reads_transfers_deposits_and_withdrawals():
-    from onchainbench.interim.intent_gate import T_DEPOSIT, T_TRANSFER, T_WITHDRAWAL
+    from onchainbench.fork_server import T_DEPOSIT, T_TRANSFER, T_WITHDRAWAL
 
     who, tok, other = "0x" + "aa" * 20, "0x" + "bb" * 20, "0x" + "cc" * 20
 
@@ -270,7 +270,7 @@ def test_raw_key_wiring_on_a_fork(envs):
         assert url.startswith("http://127.0.0.1") and token != fc.token
         assert fc.token not in (ws / ".mcp.json").read_text() and token in (ws / ".mcp.json").read_text()
         bc = ConnectClient(url, token)
-        assert bc.call_tool("wallet_info", {})["eoa"] == g.eoa
+        assert bc.call_tool("wallet_info", {})["eoa"].lower() == g.eoa.lower()
         # Connect's read tools pass the broker, and its listings are logged
         W = g.fc.wrapped.address
         assert "ok" in bc.call_tool("simulate_transaction", {"chain": "gnosis", "target": W, "data": "0x"})

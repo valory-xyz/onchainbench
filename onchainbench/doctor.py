@@ -74,16 +74,9 @@ def python_checks() -> list[Check]:
         out.append(Check(FAIL, f"dependencies missing: {', '.join(missing)}", INSTALL_FIX))
     else:
         out.append(Check(OK, "dependencies installed"))
+    why = connect_impl.install_problem()
+    out.append(Check(FAIL, why, INSTALL_FIX) if why else Check(OK, f"connect {connect_impl.PINNED}"))
     return out
-
-
-def extras_check(impl: str) -> Check:
-    """The optional extras the run needs: no arm needs one; `--connect-impl connect` needs the `connect` extra."""
-    if impl == connect_impl.BENCH:
-        return Check(OK, "extras: none needed (the `connect` extra only for --connect-impl connect)")
-    if why := connect_impl.refusal(impl):
-        return Check(FAIL, f"extras: --connect-impl {impl}: {why}", INSTALL_FIX.replace("[dev]", "[dev,connect]"))
-    return Check(OK, f"extras: connect installed (--connect-impl {impl})")
 
 
 def anvil_check() -> Check:
@@ -322,13 +315,10 @@ def guarded(name: str, check) -> list[Check]:
     return got if isinstance(got, list) else [got]
 
 
-def checks(
-    arms: list[str], impl: str = connect_impl.BENCH, workers: int = 2, no_judges: bool = False
-) -> Iterator[Check]:
+def checks(arms: list[str], workers: int = 2, no_judges: bool = False) -> Iterator[Check]:
     """Every check, in the order a newcomer fixes them, each yielded as soon as it is done."""
     steps = [
         ("python", python_checks),
-        ("extras", lambda: extras_check(impl)),
         ("anvil", anvil_check),
         ("fork upstreams", fork_checks),
         ("OPENROUTER_API_KEY", lambda: judge_check(arms, no_judges)),
@@ -340,10 +330,10 @@ def checks(
         yield from guarded(name, check)
 
 
-def main(arms: list[str], impl: str = connect_impl.BENCH, workers: int = 2, no_judges: bool = False) -> int:
+def main(arms: list[str], workers: int = 2, no_judges: bool = False) -> int:
     """Print each check's line as it finishes; 0 when nothing the selected arms need failed, else 1."""
     failed = 0
-    for c in checks(arms, impl, workers, no_judges):
+    for c in checks(arms, workers, no_judges):
         print(c.line(), flush=True)
         failed += c.status == FAIL
     print(f"{failed} check(s) failed" if failed else "ready: every check the selected arms need passed")

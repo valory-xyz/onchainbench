@@ -11,10 +11,8 @@ This file is how it's built and how to run it.
 the checkout. Clone this repo, then, inside it, either `uv sync --frozen --extra dev` (the exact versions in `uv.lock`,
 into `.venv`) or `uv venv .venv -p 3.12 && VIRTUAL_ENV=$PWD/.venv uv pip install -e ".[dev]"` (the newest versions
 `pyproject.toml` allows); each run's `config.json` records the versions installed (`python_packages`). Then
-`scripts/install-arms.sh` for the external harnesses. `--connect-impl connect` (below) needs one more extra, which
-the default install leaves out because it carries a web3, MCP and mech-client stack the bench's own copy of Connect
-does not need: add `connect` to either command (`--extra dev --extra connect`, or `".[dev,connect]"`).
-The held-out set is private (onchainbench-heldout): install it, or point
+`scripts/install-arms.sh` for the external harnesses. Connect itself is the `olas-connect` package, a dependency of
+the bench at a pinned version. The held-out set is private (onchainbench-heldout): install it, or point
 `ONCHAINBENCH_HELDOUT` at a checkout's `onchainbench_heldout/`; without it the bench runs the open set.
 **Contributing** tasks, a harness or a wallet adapter, and how Valory decides what gets in: [CONTRIBUTING.md](CONTRIBUTING.md)
 (a harness template is in [examples/arm-template/](examples/arm-template/)).
@@ -24,8 +22,6 @@ The held-out set is private (onchainbench-heldout): install it, or point
 .venv/bin/python -m onchainbench.run --arms oracle,null,cheater --split open --run validate  # validate tasks (no model)
 .venv/bin/python scripts/validate_run.py results/validate/trials.jsonl --split open  # its verdict: null and cheater
 # must FAIL every task, so their FAIL lines are expected; the run prints the same verdict ("valid") last
-.venv/bin/python -m onchainbench.run --arms oracle,null,cheater --split open --connect-impl connect --run on-connect
-# ^ the connect package's own server answers the agent's tools instead of the bench's copy (needs the extra above)
 .venv/bin/python -m onchainbench.run --arms "codex:openrouter/deepseek/deepseek-v4.1-flash-1017" --split open
 .venv/bin/python -m onchainbench.run --list-tasks --split open --blocks A                  # ids, blocks, chains
 .venv/bin/python -m onchainbench.run --pilot                                               # the cost pilot
@@ -159,19 +155,16 @@ Ctrl-C's path). SIGKILL can't be caught: leftovers of killed runs are cleaned on
    publicnode, 1rpc and ankr; on Polygon drpc is intermittent and onfinality rate-limits), and Anvil's disk cache
    makes later runs mostly offline; a paid archive node is the robust option for a full run. Anvil reaches the upstream through a localhost relay, so its command line never shows the URL (a paid node's carries its key), and `FORK_RPC_*` is kept out of the agents' environments. The agent's Safe (1.4.1, deployed through the
    canonical factory) and its owner EOA are set up once; every trial reverts to that base snapshot.
-2. **fork-connect** (`fork_connect.py`) is Connect's MCP and REST surface, executing on the fork. The
-   tools match the mock's, plus the read tools that come with Connect's intent gate (`simulate_transaction`,
-   `chain_call`, `get_abi`, `decode_calldata`).
-   - The EOA sends the Safe's `execTransaction`, with the guardrail first: unrestricted or whitelist,
-     no self-calls, no delegatecall.
-   - **The intent gate** simulates every Safe call (snapshot, execute, revert) and refuses, naming
-     the rule, when the call reverts, overspends, falls short of `receive_min`, pays an undeclared EOA
-     (an EIP-7702 delegated account counts as one, as in Connect), or grants an undeclared approval.
-   - The gate re-simulates at send time, so a price that moved since the agent's own simulation is
-     caught.
-   - **The read tools** are `simulate_transaction` (an asset diff), `chain_call`, `get_abi` (a local
-     Sourcify cache in `abis/`, proxies resolved) and `decode_calldata`.
-   - **Mechs** answer from the task's script; prepaid deposits are real Safe transfers.
+2. **Connect** is the `olas-connect` package's own server, built in process through its test interface
+   (`connect.testing`) and executing on the fork; `connect_impl.py` is the adapter. Connect answers every tool
+   call and renders the listing: the guardrail, the intent gate (it simulates every Safe call and refuses,
+   naming the rule, a call that reverts or breaks its declared `intent`), the read tools
+   (`simulate_transaction`, `chain_call`, `get_abi` over a local Sourcify cache in `abis/`, `decode_calldata`)
+   and the mech requests, whose answers come from the task's script. The bench keeps its own side, in
+   `fork_connect.py` and `fork_server.py`:
+   - the HTTP and MCP server every arm connects to, with its token, in front of Connect;
+   - Connect's records written onto the trial's ledger in the bench's terms, with each transaction's asset
+     diff read from the fork;
    - **`/rpc`** is the agent's chain RPC: an allowlist of read and simulate methods. Anvil's
      cheat methods are refused and logged.
    - **`integrity()`** fails a trial whose state changed outside Connect: balances that moved without
@@ -310,13 +303,6 @@ an open-set run (`judge.py export`, in `judge_labels/todo.jsonl`) were pre-label
 check of those where they agreed (`review`, `label`, `merge`). In `judge_labels/labels.jsonl`, `label_source` is
 `agreed` for a pre-label that matched the judge and was taken without review, and `human` for a reviewed item: that
 review was Claude Opus 5.5's, not a person's.
-
-## Interim code
-
-`onchainbench/interim/` holds what goes away once Connect ships the feature it stands in for: today the
-emulation of Connect's intent gate (`intent_gate.py`: the gate and its read tools, mixed into fork-connect) and the
-list of read-only tools, used until Connect flags its read-only tools itself. Its README maps each module to the
-Connect feature it waits on and its replacement.
 
 ## Transcripts and publishing a run
 

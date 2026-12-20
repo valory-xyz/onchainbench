@@ -30,10 +30,7 @@ jobs:
             anvil-rpc-check-${{ hashFiles('onchainbench/forks.py') }}-
             anvil-rpc-check-
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap  # the Linux sandbox tests
-      # with the `connect` extra, so the adapter's tests run against the connect package itself
-      # (tests/test_connect_real.py skips without it). Only this job and the forks job install it: the extra pins
-      # eth-account below what the bench's own install resolves, and the validation runs keep that resolution
-      - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev,connect]"
+      - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev]"  # the connect package included
       - name: the committed contract build (what runs deploy) is what the sources compile to
         run: .venv/bin/python scripts/check_contracts.py
       - name: uv.lock matches pyproject.toml
@@ -64,7 +61,7 @@ jobs:
             anvil-rpc-forks-${{ matrix.shard }}-${{ hashFiles('onchainbench/forks.py') }}-
             anvil-rpc-forks-${{ matrix.shard }}-
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap  # the Linux sandbox, as in the check job
-      - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev,connect]"  # connect: as in check
+      - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev]"
       - name: fork tests, shard ${{ matrix.shard }}
         run: .venv/bin/python -m pytest -q -p no:cacheprovider --fork-shard=${{ matrix.shard }}/5 --durations=30 --cov-fail-under=0 -rs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7; gated with the others in the coverage job

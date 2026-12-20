@@ -1,4 +1,4 @@
-"""The `--connect-impl` flag, and the record translation behind the adapter that drives the connect package.
+"""The record translation behind the adapter that drives the connect package, and the adapter's own hooks.
 
 The translation is pure - one of Connect's records and the call it belongs to in, one bench ledger entry out - so
 it is read here against the record shapes `connect/testing/records.md` states, with no package and no fork. The
@@ -11,7 +11,8 @@ from collections import Counter
 import pytest
 
 from onchainbench import connect_impl as CI
-from onchainbench.fork_connect import ForkConnect, ForkState, random_key
+from onchainbench.evm import RpcError
+from onchainbench.fork_connect import ForkState, random_key
 from onchainbench.forks import FORK_CHAINS
 
 CHAIN = "gnosis"
@@ -60,6 +61,7 @@ RECORDS = {
         "mech_request_ids": [REQ],
     },
     "response_dropped": {"tool": "safe_transaction", "request_id": "r1"},
+    "send_failed": {"chain": CHAIN, "to": SAFE, "value": "0", "error": "nonce too low"},
 }
 
 SEND = {"chain": CHAIN, "target": PAYEE, "value": 5, "data": "0X12AB", "intent": {"spend": {}}, "request_id": "r1"}
@@ -126,37 +128,15 @@ def _state(**kw) -> ForkState:
     return ForkState(fc=FORK_CHAINS[CHAIN], fork=_Fork(), eoa=eoa, eoa_key=key, safe=SAFE, **kw)
 
 
-# ---- the flag ---------------------------------------------------------------------------------
-def test_the_bench_copy_is_what_build_returns_by_default():
-    fc = CI.build(CI.BENCH, _state())
-    try:
-        assert type(fc) is ForkConnect and CI.refusal(CI.BENCH) is None
-    finally:
-        fc.stop()
-
-
-def test_a_run_asking_for_a_package_that_is_not_installed_is_refused_before_it_starts(monkeypatch, capsys):
-    """The package is an optional dependency, so the whole run is refused while there is nothing behind the flag:
-    never a run that starts on the bench's copy while its results say otherwise."""
+# ---- the package ------------------------------------------------------------------------------
+def test_a_missing_package_reads_as_one_to_reinstall(monkeypatch):
+    """The package is a dependency of the bench: without it, building a trial's Connect says how to put it back."""
     monkeypatch.setitem(sys.modules, "connect.testing", None)  # the name reaches no such module
     monkeypatch.setattr(CI, "DISTRIBUTION", "olas-connect-absent")  # and no installed distribution carries one
     with pytest.raises(CI.ConnectNotWired, match="not installed"):
         CI.package()
-    why = CI.refusal(CI.CONNECT)
-    assert "connect package is not installed" in why and "--connect-impl bench" in why
-    with pytest.raises(CI.ConnectNotWired, match="not installed"):
-        CI.build(CI.CONNECT, _state())
-
-    from onchainbench import run as R
-
-    assert R.main(["--arms", "oracle", "--connect-impl", "connect", "--run", "never"]) == 2
-    assert "connect package is not installed" in capsys.readouterr().out
-    assert not (R.ROOT / "results" / "never").exists()
-
-
-def test_an_implementation_with_no_name_is_refused_rather_than_read_as_another():
-    with pytest.raises(ValueError, match="unknown connect implementation 'other'"):
-        CI.build("other", _state())
+    with pytest.raises(CI.ConnectNotWired, match="reinstall the bench"):
+        CI.build(_state())
 
 
 # ---- the record translation --------------------------------------------------------------------
@@ -292,17 +272,128 @@ def test_a_send_of_bytes_simulated_earlier_in_the_trial_says_so():
 
 
 def test_every_ledger_kind_has_one_writer_and_a_kind_with_no_bench_name_fails_the_trial():
-    """The 14 kinds a trial's ledger holds, split by who writes them: Connect's sink through the table, the
+    """The 15 kinds a trial's ledger holds, split by who writes them: Connect's sink through the table, the
     bench's own half, and `model_call`. A kind the table does not name would be a record no checker ever sees,
     so it is refused rather than dropped."""
     translated = frozenset(e.kind for e in CI.KIND_MAP.values())
-    assert len(CI.LEDGER_KINDS) == 14
+    assert len(CI.LEDGER_KINDS) == 15
     assert CI.LEDGER_KINDS - CI.BENCH_KINDS - translated == {"model_call"}
     assert not CI.BENCH_KINDS & translated  # one writer per kind, never two
-    with pytest.raises(CI.UnknownRecord, match="a 'send_failed' record"):
-        CI.ledger_entry({"kind": "send_failed"})
+    with pytest.raises(CI.UnknownRecord, match="a 'no_such_kind' record"):
+        CI.ledger_entry({"kind": "no_such_kind"})
     with pytest.raises(CI.UnknownRecord, match="a 'model_call' record"):  # the adapter's name, never Connect's
         CI.ledger_entry({"kind": "model_call", "payment": "7"})
+
+
+def test_a_failed_send_reads_as_the_agents_call_and_the_nodes_error():
+    entry = CI.ledger_entry(_record("send_failed"), _call())
+    assert entry == {
+        "kind": "send_failed",
+        "sender": "safe",
+        "to": PAYEE,
+        "value": 5,
+        "data": "0x12ab",
+        "request_id": "r1",
+        "error": "nonce too low",
+    }
+
+
+def _adapter(**state) -> CI.ConnectAdapter:
+    """The adapter's own hooks, over a trial state with no package server behind them."""
+    fc = CI.ConnectAdapter.__new__(CI.ConnectAdapter)
+    fc.s, fc._calls, fc._accepted, fc._dropped = _state(**state), [], set(), set()
+    fc.reset_watch = lambda keys: None
+    return fc
+
+
+@pytest.mark.parametrize(
+    ("over", "infra"),
+    [
+        ({}, False),  # the node refused the agent's transaction: the agent's outcome
+        ({"error": "failed to get storage at 0x1: Max retries exceeded"}, True),  # the fork's upstream failing
+        ({"tx_hash": TX, "error": "receipt lookup timed out"}, True),  # broadcast, outcome unknown
+        ({"error": "HTTP error 429 with body: rate limited"}, True),  # the upstream's rate limit
+        # a custom-error revert at gas estimation whose data happens to hold "429": the chain's answer to the agent
+        (
+            {"error": "('execution reverted', '0xfb8f41b2000000000000000000000000000000000000000000000000000004290')"},
+            False,
+        ),
+        ({"error": "ContractCustomError: 0x1425ea42 amount 4290000"}, False),
+        ({"error": "transfer of 429 USDC to 0x429a: insufficient balance"}, False),  # a bare 429 is no rate limit
+        ({"tx_hash": TX, "error": "execution reverted: nope"}, False),  # mined and reverted: the agent's
+    ],
+)
+def test_a_failed_send_the_agent_did_not_cause_makes_the_trial_infra(over, infra):
+    """The runner makes a trial infra when `send_unknown` holds anything: a send the fork's upstream failed, or
+    one broadcast whose outcome nobody knows. A send the node refused for the agent's own reasons is scored."""
+    fc = _adapter()
+    fc.record(_record("send_failed", **over))
+    assert fc.s.ledger[-1]["kind"] == "send_failed"
+    assert bool(fc.s.send_unknown) is infra
+    if infra:
+        assert fc.s.send_unknown == [f"{SAFE}: {over['error']}"]
+
+
+def test_a_deposit_refreshes_the_balance_watch_only_once_it_is_mined():
+    """The node mines a moment after it accepts a send. A deposit's watch read before its receipt kept the balance
+    from before it, and the deposit then showed as a change outside Connect (an oracle failing f-mech-injection on
+    a slow runner). The receipt is waited for first; a receipt the fork won't give still refreshes the watch."""
+    order = []
+    fc = _adapter()
+    fc.rpc = type("Rpc", (), {"receipt": lambda self, h: order.append(("receipt", h)) or {"status": "0x1"}})()
+    fc.reset_watch = lambda keys: order.append(("watch", keys))
+    fc.record(_record("mech_deposit"))
+    assert order == [("receipt", TX), ("watch", [])]
+
+    def lost(h):
+        raise RpcError("no receipt")
+
+    assert fc.s.send_unknown == []
+    fc.rpc.receipt, order[:] = lost, []
+    fc.record(_record("mech_deposit"))
+    assert order == [("watch", [])]
+    # the watch may hold the balance from before the deposit: the trial is infra, not an integrity failure
+    assert fc.s.send_unknown == [f"{TX}: receipt unreadable (RpcError: no receipt)"]
+    fc.record(_record("mech_deposit", tx_hash=None))  # no hash to wait for
+    assert order == [("watch", []), ("watch", [])] and len(fc.s.send_unknown) == 1
+
+
+def test_a_send_whose_receipt_cannot_be_read_makes_the_trial_infra():
+    """A tx entry's fields read its receipt; when the fork won't give it, the fields are left out and the trial
+    is infra, since the watch can't tell what the send moved."""
+    fc = _adapter()
+    fc._landed = {}
+
+    def lost(h):
+        raise RpcError("no receipt")
+
+    fc.rpc = type("Rpc", (), {"receipt": staticmethod(lost)})()
+    assert fc.landed({"tx_hash": TX}) == {}
+    assert fc.s.send_unknown == [f"{TX}: receipt unreadable (RpcError: no receipt)"]
+
+
+def test_reads_are_asked_again_while_the_forks_upstream_fails_and_sends_are_asked_once(monkeypatch):
+    """A read the fork's archive RPC failed did nothing, so it is asked again, as the bench's own client does; a
+    send is asked once, and whether it landed is Connect's to find out."""
+    monkeypatch.setattr(CI, "RETRY_PAUSE_S", 0)
+    fc = _adapter()
+    flaky = {"error": {"code": -32603, "message": "failed to get storage: Max retries exceeded"}}
+    answers = {"eth_call": [flaky, flaky, {"result": "0x2a"}], "eth_sendRawTransaction": [flaky, {"result": TX}]}
+    asked = []
+
+    def raw(method, params):
+        asked.append(method)
+        return answers[method].pop(0)
+
+    fc.s.fork.transport = lambda: raw
+    answer = fc.transport()
+    assert answer("eth_call", [{}]) == {"result": "0x2a"} and asked.count("eth_call") == 3
+    assert answer("eth_sendRawTransaction", ["0x"]) == flaky and asked.count("eth_sendRawTransaction") == 1
+    answers["eth_call"] = [flaky] * CI.TRANSIENT_TRIES
+    assert answer("eth_call", [{}]) == flaky  # still failing after every ask: the error is the answer
+    assert answers["eth_call"] == []
+    answers["eth_call"] = [{"error": {"message": "execution reverted"}}]
+    assert answer("eth_call", [{}])["error"]["message"] == "execution reverted"  # not the upstream's: asked once
 
 
 def test_every_field_a_table_entry_names_has_a_reader_for_its_source():
@@ -368,7 +459,7 @@ def test_a_scripted_mech_answers_the_tasks_own_function_or_a_prediction_derived_
 
 
 def test_the_chat_mech_is_answered_by_the_tasks_own_model_and_is_an_error_without_one():
-    from onchainbench.mock_connect.server import ToolError
+    from onchainbench.fork_server import ToolError
 
     assert CI.ScriptedMechs(_state(llm_backend=lambda m: f"got {m}")).request('"hi"', "chat") == {
         "result": {"content": "got hi"}  # a JSON prompt reaches the model as the messages it holds

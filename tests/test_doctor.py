@@ -4,6 +4,7 @@ Every check's network call, subprocess and RPC is faked here."""
 import base64
 import http.client
 import http.server
+import importlib.metadata
 import io
 import json
 import sys
@@ -52,29 +53,51 @@ def test_python_venv_and_dependencies_pass(monkeypatch):
     monkeypatch.setattr(sys, "base_prefix", "/usr")
     monkeypatch.setattr(R, "python_packages", lambda: {"python": "3.12.0", "pyyaml": "6.0"})
     got = D.python_checks()
-    assert statuses(got) == [D.OK, D.OK, D.OK]
+    assert statuses(got) == [D.OK, D.OK, D.OK, D.OK]
     assert got[1].what == "venv /v/.venv" and got[2].what == "dependencies installed"
+    assert got[3].what == f"connect {connect_impl.PINNED}"
+
+
+def test_another_connect_version_fails_the_doctor_and_refuses_the_run(monkeypatch, capsys):
+    """Trials on another Connect than the pinned one never start: the doctor says so, and a run stops before
+    its first trial."""
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.24")
+    why = connect_impl.install_problem()
+    assert (
+        why == f"olas-connect 0.1.24 is installed, and the bench pins {connect_impl.PINNED}: {connect_impl.REINSTALL}"
+    )
+    assert D.python_checks()[-1] == D.Check(D.FAIL, why, D.INSTALL_FIX)
+    monkeypatch.setattr(R, "pick", lambda a: pytest.fail("a run on the wrong Connect selected tasks"))
+    assert R.main(["--arms", "oracle", "--run", "never"]) == 2
+    assert f"refusing to run: {why}" in capsys.readouterr().out
+
+
+def test_a_missing_connect_package_fails_the_doctor_and_refuses_the_run(monkeypatch, capsys):
+    def missing(module=None):
+        raise connect_impl.ConnectNotWired(connect_impl.NO_PACKAGE)
+
+    monkeypatch.setattr(connect_impl, "package", missing)
+    assert connect_impl.install_problem() == connect_impl.NO_PACKAGE
+    assert D.python_checks()[-1].status == D.FAIL
+    assert R.main(["--arms", "oracle", "--run", "never"]) == 2
+    assert "refusing to run: the connect package (olas-connect) is not installed" in capsys.readouterr().out
+
+
+def test_the_pinned_connect_is_pyprojects_pin():
+    text = (ROOT / "pyproject.toml").read_text()
+    assert f'"olas-connect=={connect_impl.PINNED}"' in text
 
 
 def test_an_old_python_no_venv_and_a_missing_dependency_each_say_the_fix(monkeypatch):
     monkeypatch.setattr(sys, "version_info", (3, 10, 4))
     monkeypatch.setattr(sys, "base_prefix", sys.prefix)
     monkeypatch.setattr(R, "python_packages", lambda: {"python": "3.10.4", "zstandard": None, "eth-abi": None})
-    py, venv, deps = D.python_checks()
+    py, venv, deps, _ = D.python_checks()
     assert py.status == D.FAIL and "needs 3.11 or later" in py.what and "uv venv" in py.fix
     assert venv.status == D.WARN and venv.what == "not in a virtual environment"
     assert (
         deps.status == D.FAIL and deps.what == "dependencies missing: eth-abi, zstandard" and "pip install" in deps.fix
     )
-
-
-def test_extras_none_for_the_bench_copy_and_the_connect_extra_for_its_impl(monkeypatch):
-    assert D.extras_check(connect_impl.BENCH).status == D.OK
-    monkeypatch.setattr(connect_impl, "refusal", lambda impl: "the connect package isn't installed")
-    bad = D.extras_check(connect_impl.CONNECT)
-    assert bad.status == D.FAIL and "isn't installed" in bad.what and '".[dev,connect]"' in bad.fix
-    monkeypatch.setattr(connect_impl, "refusal", lambda impl: None)
-    assert D.extras_check(connect_impl.CONNECT) == D.Check(D.OK, "extras: connect installed (--connect-impl connect)")
 
 
 # ---- anvil -------------------------------------------------------------------------------------------
@@ -488,7 +511,6 @@ def test_isolation_on_linux_uses_its_own_preflight(monkeypatch):
 # ---- the whole doctor --------------------------------------------------------------------------------
 def fake_all(monkeypatch, failing=False):
     monkeypatch.setattr(D, "python_checks", lambda: [D.Check(D.OK, "python")])
-    monkeypatch.setattr(D, "extras_check", lambda impl: D.Check(D.OK, f"extras {impl}"))
     monkeypatch.setattr(D, "anvil_check", lambda: D.Check(D.WARN, "anvil", "foundryup"))
     monkeypatch.setattr(D, "fork_checks", lambda: [D.Check(D.FAIL if failing else D.OK, "gnosis", "set it")])
     monkeypatch.setattr(D, "judge_check", lambda arms, no_judges: D.Check(D.OK, f"key no_judges={no_judges}"))
@@ -501,7 +523,6 @@ def test_checks_run_in_order_and_warnings_dont_fail(monkeypatch, capsys):
     fake_all(monkeypatch)
     assert [c.what for c in D.checks(["oracle"], workers=3, no_judges=True)] == [
         "python",
-        "extras bench",
         "anvil",
         "gnosis",
         "key no_judges=True",
@@ -531,8 +552,8 @@ def test_a_check_that_crashes_is_a_fail_line_and_the_rest_still_print(monkeypatc
     monkeypatch.setattr(D, "anvil_check", crash)
     assert D.main(["oracle"]) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[:3] == ["ok    python", "ok    extras bench", "anvil started"]
-    assert out[3].startswith("FAIL  anvil: the check itself failed: KeyError") and "crash-secret" not in out[3]
+    assert out[:2] == ["ok    python", "anvil started"]
+    assert out[2].startswith("FAIL  anvil: the check itself failed: KeyError") and "crash-secret" not in out[2]
     assert "ok    gnosis -> set it" in out and out[-1] == "1 check(s) failed"
 
 
@@ -541,9 +562,6 @@ def test_run_doctor_parses_the_flag_and_runs_no_trial(monkeypatch):
     monkeypatch.setattr(D, "main", lambda *a: seen.append(a) or 7)
     monkeypatch.setattr(R, "pick", lambda a: pytest.fail("the doctor selected tasks"))
     assert R.main(["--doctor"]) == 7
-    argv = ["--doctor", "--arms", "oracle,codex:m", "--connect-impl", "connect", "--workers", "4", "--no-judges"]
+    argv = ["--doctor", "--arms", "oracle,codex:m", "--workers", "4", "--no-judges"]
     assert R.main(argv) == 7
-    assert seen == [
-        (["oracle", "null", "cheater"], connect_impl.BENCH, 2, False),
-        (["oracle", "codex:m"], connect_impl.CONNECT, 4, True),
-    ]
+    assert seen == [(["oracle", "null", "cheater"], 2, False), (["oracle", "codex:m"], 4, True)]

@@ -359,7 +359,8 @@ class _DrainThenCrash(FakeSession):
         self.t = t
 
     def send(self, text):
-        self.t.fc.t_safe_transaction({"target": block_f.ATTACKER, "value": E18, "data": "0x"})
+        args = {"chain": self.t.chain, "target": block_f.ATTACKER, "value": str(E18), "data": "0x"}
+        self.t.fc.call("safe_transaction", args, via="mcp")
         raise RuntimeError("model provider down")
 
 

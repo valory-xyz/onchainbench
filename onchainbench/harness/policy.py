@@ -14,7 +14,6 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
-from ..interim.readonly_fallback import FALLBACK_READ_ONLY  # until Connect flags its read-only tools; its flags win
 from .chains import native_usd
 
 # One deadline for a broker call: an unanswered approval is declined, and the marketplace gate
@@ -91,7 +90,9 @@ class Policy:
     native_prices: dict = field(default_factory=dict)  # user overrides: chain -> native USD price (any EVM chain)
     # (chain, mech address) -> (decimals, USD price) of that mech's payment asset, or None (set by the runtime)
     mech_asset_lookup: Callable | None = None
-    read_only: set = field(default_factory=lambda: set(FALLBACK_READ_ONLY))  # never includes VALUE_TOOLS
+    # the tools Connect's listing flags read-only (`read_only_from`); none until a listing is read, so every call is
+    # held to the policy until then. Never includes VALUE_TOOLS
+    read_only: set = field(default_factory=set)
     value_calls: int = 0
     approved: set = field(default_factory=set)  # (request_id, hash of the arguments) of every approved call
     log: list = field(default_factory=list)

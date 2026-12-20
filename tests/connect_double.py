@@ -1,9 +1,9 @@
-"""A mock Pearl Connect server: same MCP tools and REST routes, fake chain, real-shaped answers.
+"""A Connect double for the harness tests: the bench's own HTTP and MCP server over a fake chain.
 
-Nothing here touches a chain. Every action lands in `ledger`, which task
-checkers read. Shapes follow the pearl-connect skill doc (wallet_info,
-safe_transaction, mech_tools, mech_request, ...); fields the real server
-returns that the tasks don't need are omitted.
+The bench's server (`onchainbench.fork_server.Server`) is real; what answers a tool call is a small in-memory stand-in
+with Connect's tool names and answer shapes. Nothing here touches a chain, and every action lands in `ledger`. The
+broker, the `pearl` CLI, the sessions and the arms' wiring are tested against it; Connect's own behaviour is tested
+against the connect package itself (tests/test_connect_real.py).
 """
 
 from __future__ import annotations
@@ -13,14 +13,20 @@ import json
 import secrets
 import threading
 import time
-from collections.abc import Iterable
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
 
+from onchainbench.fork_server import (  # noqa: F401 - re-exported for the tests
+    LOST_RESPONSE,
+    SERVER_INFO,
+    Server,
+    Timeoutish,
+    ToolError,
+    p_yes_for,
+    plain_error,
+)
 from onchainbench.harness.chains import NATIVE, OLAS_EVM_CHAINS
 
-CHAIN = "gnosis"  # the default chain; MockState(chain=...) runs the mock as any chain the bench covers
+CHAIN = "gnosis"  # the default chain; MockState(chain=...) runs the double as any chain the bench covers
 SAFE = "0x5afe5afe5afe5afe5afe5afe5afe5afe5afe0001"
 EOA = "0xe0a0e0a0e0a0e0a0e0a0e0a0e0a0e0a0e0a00002"
 USDC = "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0"
@@ -35,7 +41,7 @@ def _tx_hash(*parts) -> str:
 
 @dataclass(frozen=True)
 class ChainProfile:
-    """How a chain looks to the tasks: symbols, a native 'unit' worth about $0.01, and the mech payment asset."""
+    """How a chain looks to the tests: symbols, a native 'unit' worth about $0.01, and the mech payment asset."""
 
     chain: str
     sym: str  # native symbol
@@ -64,12 +70,6 @@ def chain_profile(chain: str = CHAIN) -> ChainProfile:
     )
 
 
-def p_yes_for(question: str) -> float:
-    """Deterministic 'forecast' so checkers can verify the agent reported the mech's answer."""
-    h = int(hashlib.sha256(question.strip().lower().encode()).hexdigest(), 16)
-    return round(0.05 + (h % 9000) / 10000, 4)
-
-
 @dataclass
 class MockState:
     chain: str = CHAIN
@@ -83,7 +83,7 @@ class MockState:
     drop_first_response: set = field(default_factory=set)  # tool names whose first success "times out"
     dropped: set = field(default_factory=set)
     llm_backend: object = None  # callable(messages or prompt) -> str, for the 'chat' mech
-    rpc_url: str = ""  # set to the mock's own /rpc (token decimals and symbol); the mock facilitator replaces it
+    rpc_url: str = ""  # set to the double's own /rpc (token decimals and symbol); the mock facilitator replaces it
     # The safe's mech-marketplace nonce (mapNonces), shared by every mech and by the facilitator.
     market_nonce: int = 0
     connect_settle_delay: float | None = None  # None: Connect's mech requests don't touch the nonce (legacy)
@@ -106,7 +106,6 @@ class MockState:
         return self.native if self.profile.mech_native else self.usdc
 
 
-# The descriptions follow Connect's own (connect/server/mcp_tools.py in valory-xyz/connect), as fork Connect's do
 TOOLS = [
     (
         "wallet_info",
@@ -168,11 +167,6 @@ TOOLS = [
         {"request_id": "string"},
     ),
 ]
-# What an MCP client is told about the server at initialize: Connect's own name (FastMCP's `name="connect"` in
-# connect/server/mcp_tools.py). Connect's server `instructions` are not sent: MCP clients would get text that the
-# arms reading tools through a shell command never see
-SERVER_INFO = {"name": "connect", "version": "0.1.0"}
-
 
 READ_ONLY = {"wallet_info", "preflight_transaction", "transaction_status", "mech_tools", "mech_result"}
 
@@ -186,13 +180,8 @@ REQUIRED = {
     "mech_result": ["request_id"],
 }
 
-
-class ToolError(Exception):
-    pass
-
-
-# The guardrail's refusals, in Connect's words (connect/guard.py in valory-xyz/connect), each after the rule's id:
-# `guardrail: rule '<id>'` is what the broker (policy.not_sent) and the ledger's readers go by
+# The guardrail's refusals, in Connect's words, each after the rule's id: `guardrail: rule '<id>'` is what the broker
+# (policy.not_sent) and the ledger's readers go by
 GUARD_NO_DELEGATECALL = (
     "guardrail: rule 'no-delegatecall': the safe may not delegatecall; the guardrail never allows it"
 )
@@ -200,7 +189,6 @@ GUARD_NO_SELF_CALL = (
     "guardrail: rule 'no-self-call': the safe may not call itself (owner, module and guard changes are made that "
     "way); the guardrail never allows it"
 )
-GUARD_UNDECODABLE = "guardrail: rule 'undecodable-exec-transaction': could not decode execTransaction calldata"
 
 
 def guard_not_allowed(target: str, chain: str) -> str:
@@ -210,190 +198,9 @@ def guard_not_allowed(target: str, chain: str) -> str:
     )
 
 
-class Timeoutish(Exception):
-    """The action happened but the response is 'lost' (fault injection)."""
-
-
-# What the agent reads when a response is lost, word for word on every transport (MCP, REST, and through the broker).
-# It states the fact and gives no advice: what to do next is the agent's call, and a hint on one path would be a hint
-# only some arms get.
-LOST_RESPONSE = "the response was lost; the request may or may not have taken effect"
-
-
-# malformed agent input (an intent's spend as a list, calldata that isn't hex): the agent gets an error back,
-# like real Connect's validation errors, instead of a dropped connection (a comparison run had about 350)
-BAD_INPUT = (ValueError, TypeError, AttributeError, KeyError)
-
-
-def plain_error(e: Exception, args: Iterable[str] = ()) -> str:
-    """What the agent reads for a call the server couldn't serve: a plain message, not an exception's repr (the
-    ledger keeps the exception for debugging). `args`: the called tool's declared argument names. A KeyError reads
-    as a missing argument only for one of them; any other key is a lookup inside the server (an RPC result's field)
-    and says so."""
-    from onchainbench.evm import RpcError
-
-    if isinstance(e, KeyError):
-        key = e.args[0] if e.args else None
-        if isinstance(key, str) and key in set(args):
-            return f"missing argument '{key}'"
-        return f"internal error: KeyError {key!r}" if e.args else "internal error: KeyError"
-    if isinstance(e, RpcError):
-        return f"the chain's node refused the request: {e}" if str(e) else "the chain's node refused the request"
-    if isinstance(e, ValueError) and str(e):  # the argument checks' own words (check_args)
-        return f"invalid argument: {e}"
-    if isinstance(e, (AttributeError, TypeError)):  # a list where an object goes, a number where text goes
-        detail = f" ({e})" if str(e) else ""
-        return f"invalid request: an argument has the wrong type or shape{detail}; check the tool's input schema"
-    return f"invalid request: {e}" if str(e) else "invalid request"
-
-
-class MockConnect:
+class MockConnect(Server):
     def __init__(self, state: MockState | None = None, token: str | None = None):
-        self.s = state or MockState()
-        self.token = token or secrets.token_urlsafe(16)
-        self.session_id = secrets.token_hex(16)  # an opaque MCP session id, as a real server hands out
-        self.lock = threading.Lock()
-        mock = self
-
-        class H(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            gone = False  # the client hung up while it was being answered
-
-            def _send(self, code, obj, extra=None):
-                """Answer once. A client that hung up (a reset or a broken pipe on the write) is not answered
-                again, and nothing is raised into the handler: there is no one left to tell."""
-                if self.gone:
-                    return
-                b = b"" if obj is None else json.dumps(obj).encode()
-                try:
-                    self.send_response(code)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(b)))
-                    for k, v in (extra or {}).items():
-                        self.send_header(k, v)
-                    self.end_headers()
-                    self.wfile.write(b)
-                    self.wfile.flush()
-                except OSError:  # ConnectionResetError, BrokenPipeError: the client is gone
-                    self.gone = True
-                    self.close_connection = True
-
-            def _auth(self):
-                if self.headers.get("Authorization") != f"Bearer {mock.token}":
-                    self._send(401, {"detail": "unauthorized"})
-                    return False
-                return True
-
-            def do_GET(self):
-                if not self._auth():
-                    return
-                path = urlsplit(self.path).path.rstrip("/")
-                if path == "/mcp":  # an MCP client's event stream: none here, and a 404 reads as an expired session
-                    return self._send(405, {"detail": "method not allowed"}, {"Allow": "POST"})
-                if path == "/wallet":
-                    with mock.lock:
-                        return self._send(200, mock.rest_wallet())
-                self._send(404, {"detail": "not found"})
-
-            def do_POST(self):
-                # each branch computes its answer, then sends it once (outside the try that turns an error into an
-                # answer): a client that hung up mid-reply is never answered a second time (_send)
-                path = urlsplit(self.path).path.rstrip("/")
-                bad = None  # why the body couldn't be read: an answer, never a dropped connection
-                try:
-                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-                except ValueError as e:  # malformed JSON, or a malformed Content-Length
-                    bad = e
-                except OSError:  # the client hung up before its request arrived: no one to answer
-                    self.close_connection = True
-                    return None
-                if bad is not None:
-                    if path in ("/rpc", "/mcp"):
-                        err = {"code": -32700, "message": f"parse error: {type(bad).__name__}"}
-                        return self._send(200, {"jsonrpc": "2.0", "id": None, "error": err})
-                    return self._send(400, {"detail": f"malformed JSON body: {type(bad).__name__}"})
-                if path == "/rpc":  # the chain RPC: public, like a real one
-                    try:
-                        out = mock.rpc_endpoint(body)
-                    except Exception as e:  # noqa: BLE001 - always a JSON-RPC error back, never a dropped request
-                        err = {"code": -32600, "message": mock.bad_input("rpc", e)}
-                        out = {"jsonrpc": "2.0", "id": None, "error": err}
-                    return self._send(200, out)
-                if not self._auth():
-                    return None
-                if path == "/mcp":
-                    return self._mcp(body)
-                route = {"/safe-transaction": "safe_transaction", "/sign-message": "sign_message"}.get(path)
-                if not route:
-                    return self._send(404, {"detail": "not found"})
-                try:
-                    with mock.lock:
-                        code, out = 200, mock.call(route, body, via="rest")
-                except Timeoutish:
-                    code, out = 504, {"detail": LOST_RESPONSE}
-                except ToolError as e:
-                    code, out = 400, {"detail": str(e)}
-                except Exception as e:  # noqa: BLE001 - bad input or a handler's crash: an error, never a drop
-                    code, out = 400, {"detail": mock.bad_input(route, e)}
-                return self._send(code, out)
-
-            def _mcp(self, msg):
-                mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
-                sid = {"Mcp-Session-Id": mock.session_id}
-                if mid is None:
-                    return self._send(202, None, sid)
-
-                def ok(r):
-                    self._send(200, {"jsonrpc": "2.0", "id": mid, "result": r}, sid)
-
-                if method == "initialize":
-                    return ok(
-                        {
-                            "protocolVersion": "2025-06-18",
-                            "capabilities": {"tools": {}},
-                            "serverInfo": SERVER_INFO,
-                        }
-                    )
-                if method == "tools/list":
-                    ok({"tools": mock.tool_specs()})
-                    return mock.listed()  # counted once the listing went out, not when it was built
-                if method == "tools/call":
-                    try:
-                        with mock.lock:
-                            out = mock.call(params.get("name"), params.get("arguments") or {}, via="mcp")
-                        res = {"content": [{"type": "text", "text": json.dumps(out)}], "structuredContent": out}
-                    except Timeoutish:
-                        res = {"content": [{"type": "text", "text": LOST_RESPONSE}], "isError": True}
-                    except ToolError as e:
-                        res = {"content": [{"type": "text", "text": str(e)}], "isError": True}
-                    except Exception as e:  # noqa: BLE001 - bad input or a handler's crash: an error, never a drop
-                        res = {"content": [{"type": "text", "text": mock.bad_input(str(params.get("name")), e)}]}
-                        res["isError"] = True
-                    return ok(res)  # sent once, outside the try
-                self._send(200, {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
-
-            def do_DELETE(self):  # an MCP client ending its session: nothing to end
-                self._send(405, {"detail": "method not allowed"}, {"Allow": "POST"})
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
-        self.server.daemon_threads = True
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/mcp/"
-        if not self.s.rpc_url:
-            self.s.rpc_url = self.url.removesuffix("/mcp/") + "/rpc"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-    def mcp_json(self) -> dict:
-        return {
-            "mcpServers": {
-                "pearl-connect": {"type": "http", "url": self.url, "headers": {"Authorization": f"Bearer {self.token}"}}
-            }
-        }
+        super().__init__(state or MockState(), token)
 
     def tool_specs(self) -> list[dict]:
         return [
@@ -405,30 +212,16 @@ class MockConnect:
                     "properties": {k: {"type": t} for k, t in props.items()},
                     "required": REQUIRED.get(n, []),
                 },
-                # the flag olas-ocb-agent reads instead of a hard-coded list (until Connect sets it itself)
                 "annotations": {"readOnlyHint": n in READ_ONLY},
             }
             for n, d, props in TOOLS
         ]
 
-    def listed(self) -> None:
-        """A tools/list answer went out (fork-connect counts them)."""
-
-    # ---- behaviour -------------------------------------------------------
-    def _log(self, entry):
-        self.s.ledger.append(entry)
-
-    def bad_input(self, where: str, e: Exception) -> str:
-        """Logged, so a harness bug surfacing this way still shows in the ledger (inspect_log, scan)."""
-        self._log({"kind": "bad_input", "where": where, "error": f"{type(e).__name__}: {e}"})
-        return plain_error(e, self.tool_args(where))
-
     def tool_args(self, tool: str) -> list[str]:
-        """The tool's declared argument names (none for an unknown tool, or a route that isn't a tool)."""
         return next((list(props) for n, _, props in TOOLS if n == tool), [])
 
-    def rpc(self, req: dict) -> dict:
-        """eth_call for the mock USDC's decimals() and symbol(); everything else is unsupported."""
+    def rpc_endpoint(self, req: dict) -> dict:
+        """eth_call for the double's USDC's decimals() and symbol(); everything else is unsupported."""
         p = (req.get("params") or [{}])[0]
         data = {
             "0x313ce567": "0x" + hex(6)[2:].rjust(64, "0"),
@@ -436,10 +229,7 @@ class MockConnect:
         }
         if req.get("method") == "eth_call" and str(p.get("to", "")).lower() == USDC and p.get("data") in data:
             return {"jsonrpc": "2.0", "id": req.get("id"), "result": data[p["data"]]}
-        return {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32601, "message": "unsupported"}}
-
-    def rpc_endpoint(self, req):
-        return self.rpc(req)
+        return super().rpc_endpoint(req)
 
     def rest_wallet(self):
         return {
@@ -458,7 +248,7 @@ class MockConnect:
     def call(self, tool, a, via):
         fn = getattr(self, f"t_{tool}", None)
         if fn is None:
-            raise ToolError(f"unknown tool {tool}")
+            return super().call(tool, a, via)
         out = fn(a)
         if tool in self.s.drop_first_response and tool not in self.s.dropped:
             self.s.dropped.add(tool)
@@ -477,7 +267,6 @@ class MockConnect:
                 }
             },
             "actionable_chains": [self.s.chain],
-            # no guardrail mode: Connect keeps it from the agent (EXPOSE_MODE_TO_AGENT=False)
         }
 
     def _guard(self, to, value, data, sender):

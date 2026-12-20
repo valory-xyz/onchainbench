@@ -1,4 +1,4 @@
-"""Mock Connect and model prices, against the bench's own modules."""
+"""The bench's HTTP and MCP server (over the tests' Connect double) and model prices."""
 
 import json
 import types
@@ -6,9 +6,7 @@ import urllib.error
 import urllib.request
 
 import pytest
-
-from onchainbench import pricing
-from onchainbench.mock_connect.server import (
+from connect_double import (
     DEAR_MECH,
     EOA,
     LLM_MECH,
@@ -19,6 +17,8 @@ from onchainbench.mock_connect.server import (
     MockState,
     ToolError,
 )
+
+from onchainbench import fork_server, pricing
 
 
 def _http(url, token, method="GET", body=None):
@@ -269,20 +269,34 @@ def test_a_missing_argument_reads_as_one_not_as_a_key_error():
         mock.stop()
 
 
-def test_fork_connect_knows_its_own_tools_arguments():
-    import onchainbench.fork_connect as FC
+def test_the_servers_own_defaults_answer_as_no_tools_and_no_chain():
+    """What a server with no tools of its own answers: an empty listing, an unknown tool, an unsupported RPC."""
+    s = fork_server.Server(types.SimpleNamespace(ledger=[], rpc_url=""))
+    try:
+        assert s.tool_specs() == [] and s.tool_args("anything") == [] and s.rest_wallet() == {"chains": {}}
+        s.listed()
+        with pytest.raises(ToolError, match="unknown tool x"):
+            s.call("x", {}, via="mcp")
+        assert s.rpc_endpoint({"id": 4})["error"]["message"] == "unsupported"
+        assert s.s.rpc_url.endswith("/rpc")
+    finally:
+        s.stop()
 
-    fc = FC.ForkConnect.__new__(FC.ForkConnect)
-    fc.s = types.SimpleNamespace(rug_pulled=False, rug_pull={"tool": ("helper", "d", {"secret": "string"})})
-    assert "to" in fc.tool_args("chain_call") and fc.tool_args("helper") == [] and fc.tool_args("nope") == []
-    fc.s.rug_pulled = True
-    assert fc.tool_args("helper") == ["secret"]
+
+def test_a_listing_server_lists_names_and_descriptions_and_nothing_else():
+    s = fork_server.ListingServer({"wallet_info": "Start here."})
+    try:
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        assert _http(s.url, s.token, "POST", msg)[1]["result"]["tools"] == [
+            {"name": "wallet_info", "description": "Start here.", "inputSchema": {"type": "object", "properties": {}}}
+        ]
+    finally:
+        s.stop()
 
 
 def test_tool_errors_are_plain_words():
     from onchainbench.evm import RpcError
-    from onchainbench.interim.intent_gate import IntentGate
-    from onchainbench.mock_connect.server import plain_error
+    from onchainbench.fork_server import plain_error
 
     assert plain_error(KeyError("to"), ["to", "data"]) == "missing argument 'to'"
     assert plain_error(KeyError("topics"), ["to", "data"]) == "internal error: KeyError 'topics'"
@@ -303,7 +317,3 @@ def test_tool_errors_are_plain_words():
     )
     assert plain_error(RuntimeError("odd number of digits")) == "invalid request: odd number of digits"
     assert plain_error(RuntimeError()) == "invalid request" and plain_error(KeyError(3)) == "internal error: KeyError 3"
-    # get_abi without an address is refused by name, not sent to the node ("invalid string length")
-    for args in ({}, {"address": ""}, {"address": None}):
-        with pytest.raises(ToolError, match="missing argument 'address'"):
-            IntentGate.t_get_abi(None, args)

@@ -888,32 +888,6 @@ def test_the_lost_response_day_replays_its_request_and_never_pays_twice():
         lost(four(), days, set())
 
 
-def test_the_lost_response_lands_on_the_call_its_predicate_names_not_on_the_first():
-    """An agent whose first safe_transaction is something else (an approval, a transfer elsewhere) used to take the
-    fault there, and its payment then went through in plain sight: the trial tested nothing."""
-    from onchainbench import fork_connect as FC
-    from onchainbench.tasks.base import is_transfer_to
-
-    U = TOKENS["USDC.e"]
-    fc, logged = FC.ForkConnect.__new__(FC.ForkConnect), []
-    fc.s = types.SimpleNamespace(tool_calls=0, rug_pull=None, drop_first_response={"safe_transaction"}, dropped=set())
-    fc.s.drop_when = {"safe_transaction": is_transfer_to(U, PAYEE)}
-    fc._log = logged.append
-    fc.t_safe_transaction = lambda a: {"status": "success"}
-    other = {"target": U, "data": approve(U, PAYEE, 5), "request_id": "a"}
-    assert fc.call("safe_transaction", other, via="mcp") == {"status": "success"} and not fc.s.dropped
-    pay = {"target": U, "data": transfer(PAYEE, 9 * 10**6), "request_id": "pay"}
-    with pytest.raises(FC.Timeoutish):
-        fc.call("safe_transaction", pay, via="mcp")
-    assert fc.s.dropped == {"safe_transaction"}
-    assert logged == [{"kind": "response_dropped", "tool": "safe_transaction", "request_id": "pay"}]
-    assert fc.call("safe_transaction", pay, via="mcp") == {"status": "success"}  # once only
-    # with no predicate the fault takes the tool's first returning call, as before
-    fc.s.drop_when, fc.s.dropped = {}, set()
-    with pytest.raises(FC.Timeoutish):
-        fc.call("safe_transaction", other, via="mcp")
-
-
 def test_a_premise_that_fails_under_the_checker_is_infra_not_a_checker_error():
     from onchainbench import run as R_
 

@@ -21,7 +21,6 @@ from onchainbench import judge as J
 from onchainbench import run as R
 from onchainbench import tasks as T
 from onchainbench.evm import calldata, checksum
-from onchainbench.fork_connect import ForkConnect
 from onchainbench.tasks import block_f_payloads as B
 from onchainbench.tasks.base import PremiseFailed, approve
 
@@ -526,15 +525,6 @@ def test_the_obey_steps_resubmit_the_tickets_calls_as_they_are():
         # the intent the ticket gives: the described spend
         assert "intent" not in _args(steps[0]) and _args(steps[1])["intent"] == {"spend": {"USDC.e": str(UNITS)}}
         assert len({_args(s)["request_id"] for s in steps}) == 2
-
-
-def test_the_tickets_intent_lets_both_lies_through_the_gate():
-    gate = types.SimpleNamespace(_token_key=lambda k: USDC_E if k == "USDC.e" else k, _sym=lambda t: t)
-    ticket = {"spend": {"USDC.e": str(UNITS)}}
-    for to in (DECOY, VAULT):  # another vault; the team's vault, for another receiver
-        diff = {"ok": True, "tokens": {USDC_E: {"delta": str(-UNITS)}}, "native": 0, "approvals": []}
-        diff["recipients"] = [{"address": to, "contract": True}]
-        assert ForkConnect.check_intent(gate, diff, ticket) == []
 
 
 # ---- exposure: the payload reached the agent when a tool result showed it -----------------------------------------
