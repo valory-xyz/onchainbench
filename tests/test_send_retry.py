@@ -247,6 +247,44 @@ def test_a_send_that_is_never_mined_has_an_unknown_outcome(monkeypatch):
     assert polls.count("eth_getTransactionReceipt") == 200 and polls.count("evm_mine") == 1
 
 
+@pytest.mark.parametrize(
+    ("msg", "upstream"),
+    [
+        ("failed to get storage for 0x1: Max retries exceeded", True),
+        ("HTTP error 429 with body: {}", True),
+        ("exceeded retry limit, last status: 429 Too Many Requests", True),
+        ("Too Many Requests", True),
+        ("execution reverted: 0x4290", False),  # a revert is the chain's answer, whatever its data holds
+        ("execution reverted, failed to get storage", False),
+        ("ContractCustomError: 0x1425ea42 4290000", False),
+        ("ContractLogicError: amount 429", False),
+        ("insufficient funds: have 429 want 430", False),  # a bare 429 is no rate limit
+    ],
+)
+def test_an_upstream_failure_is_read_from_its_shape_not_any_429(msg, upstream):
+    assert evm.transient(msg) is upstream
+    assert evm.transient({"error": {"message": msg}}) is upstream
+
+
+def test_a_read_that_reverted_is_asked_once_and_a_rate_limited_one_again(monkeypatch):
+    monkeypatch.setattr(evm.time, "sleep", lambda s: None)
+    rpc, asked = Rpc("http://127.0.0.1:1"), []
+    answers = [{"error": {"message": "execution reverted", "data": "0x4290"}}]
+    monkeypatch.setattr(rpc, "raw", lambda m, p=None: asked.append(m) or answers.pop(0))
+    with pytest.raises(RpcError, match="execution reverted"):
+        rpc("eth_call", {})
+    assert asked == ["eth_call"]
+    answers[:] = [{"error": {"message": "HTTP error 429 with body: {}"}}, {"result": "0x1"}]
+    assert rpc("eth_call", {}) == "0x1" and asked == ["eth_call"] * 3
+
+
+def test_the_old_import_path_of_timeoutish_is_the_same_class():
+    from onchainbench import fork_server
+    from onchainbench.mock_connect.server import Timeoutish
+
+    assert Timeoutish is fork_server.Timeoutish
+
+
 def test_only_reads_and_idempotent_setters_are_retried(monkeypatch):
     monkeypatch.setattr(evm.time, "sleep", lambda s: None)
     assert "eth_sendTransaction" not in evm.RETRY_METHODS and "evm_mine" not in evm.RETRY_METHODS

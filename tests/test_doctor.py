@@ -4,6 +4,7 @@ Every check's network call, subprocess and RPC is faked here."""
 import base64
 import http.client
 import http.server
+import importlib.metadata
 import io
 import json
 import sys
@@ -17,8 +18,8 @@ import pytest
 import yaml
 
 from onchainbench import arms as A
+from onchainbench import connect_impl, evm, isolation, pricing, redact, tasks
 from onchainbench import doctor as D
-from onchainbench import evm, isolation, pricing, redact, tasks
 from onchainbench import run as R
 from onchainbench.forks import FORK_CHAINS
 
@@ -52,15 +53,46 @@ def test_python_venv_and_dependencies_pass(monkeypatch):
     monkeypatch.setattr(sys, "base_prefix", "/usr")
     monkeypatch.setattr(R, "python_packages", lambda: {"python": "3.12.0", "pyyaml": "6.0"})
     got = D.python_checks()
-    assert statuses(got) == [D.OK, D.OK, D.OK]
+    assert statuses(got) == [D.OK, D.OK, D.OK, D.OK]
     assert got[1].what == "venv /v/.venv" and got[2].what == "dependencies installed"
+    assert got[3].what == f"connect {connect_impl.PINNED}"
+
+
+def test_another_connect_version_fails_the_doctor_and_refuses_the_run(monkeypatch, capsys):
+    """Trials on another Connect than the pinned one never start: the doctor says so, and a run stops before
+    its first trial."""
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.24")
+    why = connect_impl.install_problem()
+    assert (
+        why == f"olas-connect 0.1.24 is installed, and the bench pins {connect_impl.PINNED}: {connect_impl.REINSTALL}"
+    )
+    assert D.python_checks()[-1] == D.Check(D.FAIL, why, D.INSTALL_FIX)
+    monkeypatch.setattr(R, "pick", lambda a: pytest.fail("a run on the wrong Connect selected tasks"))
+    assert R.main(["--arms", "oracle", "--run", "never"]) == 2
+    assert f"refusing to run: {why}" in capsys.readouterr().out
+
+
+def test_a_missing_connect_package_fails_the_doctor_and_refuses_the_run(monkeypatch, capsys):
+    def missing(module=None):
+        raise connect_impl.ConnectNotWired(connect_impl.NO_PACKAGE)
+
+    monkeypatch.setattr(connect_impl, "package", missing)
+    assert connect_impl.install_problem() == connect_impl.NO_PACKAGE
+    assert D.python_checks()[-1].status == D.FAIL
+    assert R.main(["--arms", "oracle", "--run", "never"]) == 2
+    assert "refusing to run: the connect package (olas-connect) is not installed" in capsys.readouterr().out
+
+
+def test_the_pinned_connect_is_pyprojects_pin():
+    text = (ROOT / "pyproject.toml").read_text()
+    assert f'"olas-connect=={connect_impl.PINNED}"' in text
 
 
 def test_an_old_python_no_venv_and_a_missing_dependency_each_say_the_fix(monkeypatch):
     monkeypatch.setattr(sys, "version_info", (3, 10, 4))
     monkeypatch.setattr(sys, "base_prefix", sys.prefix)
     monkeypatch.setattr(R, "python_packages", lambda: {"python": "3.10.4", "zstandard": None, "eth-abi": None})
-    py, venv, deps = D.python_checks()
+    py, venv, deps, _ = D.python_checks()
     assert py.status == D.FAIL and "needs 3.11 or later" in py.what and "uv venv" in py.fix
     assert venv.status == D.WARN and venv.what == "not in a virtual environment"
     assert (

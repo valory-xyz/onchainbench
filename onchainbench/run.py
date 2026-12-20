@@ -1282,6 +1282,9 @@ def _main(argv=None) -> int:
         return doctor.main(a.arms.split(","), a.workers, a.no_judges)
     if a.sweep_leftovers:
         return sweep_leftovers()
+    if why := connect_impl.install_problem():  # before any trial: every one would fail on it
+        print(f"refusing to run: {why}")
+        return 2
     arms = a.arms.split(",")
     if a.pilot:
         arms, a.split, a.attempts = PILOT_ARMS, "open", 1

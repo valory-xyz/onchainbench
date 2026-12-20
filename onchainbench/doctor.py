@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from onchainbench import arms as A
-from onchainbench import redact
+from onchainbench import connect_impl, redact
 
 OK, WARN, FAIL, SKIP, INFO = "ok", "WARN", "FAIL", "skip", "info"
 MIN_PYTHON = (3, 11)  # pyproject.toml's requires-python
@@ -74,6 +74,8 @@ def python_checks() -> list[Check]:
         out.append(Check(FAIL, f"dependencies missing: {', '.join(missing)}", INSTALL_FIX))
     else:
         out.append(Check(OK, "dependencies installed"))
+    why = connect_impl.install_problem()
+    out.append(Check(FAIL, why, INSTALL_FIX) if why else Check(OK, f"connect {connect_impl.PINNED}"))
     return out
 
 

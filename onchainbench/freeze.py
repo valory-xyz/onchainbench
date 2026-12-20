@@ -69,7 +69,7 @@ def agent_dir() -> Path:
 
 def agent_files(root: Path | None = None) -> dict:
     """The agent's code and bundled config (the prompt, policy, skill trust list): everything its arm runs, in every
-    subpackage (its `interim/` code included), keyed by the path inside the package. `root`: another package's."""
+    subpackage, keyed by the path inside the package. `root`: another package's."""
     root = root or agent_dir()
     return {
         p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()

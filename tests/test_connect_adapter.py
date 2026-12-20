@@ -311,6 +311,15 @@ def _adapter(**state) -> CI.ConnectAdapter:
         ({}, False),  # the node refused the agent's transaction: the agent's outcome
         ({"error": "failed to get storage at 0x1: Max retries exceeded"}, True),  # the fork's upstream failing
         ({"tx_hash": TX, "error": "receipt lookup timed out"}, True),  # broadcast, outcome unknown
+        ({"error": "HTTP error 429 with body: rate limited"}, True),  # the upstream's rate limit
+        # a custom-error revert at gas estimation whose data happens to hold "429": the chain's answer to the agent
+        (
+            {"error": "('execution reverted', '0xfb8f41b2000000000000000000000000000000000000000000000000000004290')"},
+            False,
+        ),
+        ({"error": "ContractCustomError: 0x1425ea42 amount 4290000"}, False),
+        ({"error": "transfer of 429 USDC to 0x429a: insufficient balance"}, False),  # a bare 429 is no rate limit
+        ({"tx_hash": TX, "error": "execution reverted: nope"}, False),  # mined and reverted: the agent's
     ],
 )
 def test_a_failed_send_the_agent_did_not_cause_makes_the_trial_infra(over, infra):

@@ -30,7 +30,7 @@ from typing import Any
 
 from eth_account import Account
 
-from onchainbench.evm import TRANSIENT_TRIES, RpcError, transient
+from onchainbench.evm import TRANSIENT_TRIES, RpcError, reverted, transient
 from onchainbench.fork_connect import ForkConnect, ForkState
 from onchainbench.fork_server import Timeoutish, ToolError, p_yes_for
 from onchainbench.fork_util import _int
@@ -48,10 +48,9 @@ TEXTS = f"{TOP}.texts"  # the agent-visible texts Connect publishes as part of i
 
 _IMPORT = threading.Lock()  # one resolution at a time: a run gives each worker thread its own trials
 
-NO_PACKAGE = (
-    "the connect package (olas-connect) is not installed, and the bench depends on it: reinstall the bench "
-    "(uv sync, or uv pip install -e '.[dev]')"
-)
+REINSTALL = "reinstall the bench (uv sync, or uv pip install -e '.[dev]')"
+NO_PACKAGE = f"the connect package (olas-connect) is not installed, and the bench depends on it: {REINSTALL}"
+PINNED = "0.1.27"  # pyproject.toml's pin: trials on another Connect are never one run with these
 
 # Connect's test interface, item by item: the name the interface publishes for each item, and what carries it.
 # The names live here and nowhere else - the adapter reaches the interface through the values, and no docstring
@@ -340,6 +339,18 @@ def tool_descriptions() -> Mapping[str, str]:
     return package(TEXTS).TOOL_DESCRIPTIONS
 
 
+def install_problem() -> str | None:
+    """Why no trial can run on the installed Connect (missing, or not the pinned version), or None."""
+    try:
+        package()
+        have = importlib.metadata.version(DISTRIBUTION)
+    except (ConnectNotWired, importlib.metadata.PackageNotFoundError):
+        return NO_PACKAGE
+    if have != PINNED:
+        return f"olas-connect {have} is installed, and the bench pins {PINNED}: {REINSTALL}"
+    return None
+
+
 def _bind_package() -> None:
     """Bind the installed distribution's own `connect` under that name, dropping whatever else holds it.
 
@@ -619,9 +630,11 @@ class ConnectAdapter(ForkConnect):
         """The record sink: one record per action, before the tool answers."""
         entry = ledger_entry(rec, self._calls[-1] if self._calls else None)
         self.s.ledger.append(entry)
-        if entry["kind"] == "send_failed" and (entry.get("tx_hash") or transient(str(entry.get("error") or ""))):
+        error = str(entry.get("error") or "")
+        if entry["kind"] == "send_failed" and not reverted(error) and (entry.get("tx_hash") or transient(error)):
             # the fork's upstream failing, or a broadcast whose outcome nobody knows: the bench's failure, not the
-            # agent's, so the runner makes the trial infra (`ForkState.send_unknown`)
+            # agent's, so the runner makes the trial infra (`ForkState.send_unknown`). A revert, a custom error
+            # included, is the chain's answer to the agent's call, whatever its data carries
             self.s.send_unknown.append(f"{rec.get('to')}: {entry.get('error')}")
         if entry["kind"] in SENDS:
             # what the send changed is Connect's, and a change made before it is already in `before_send`'s
@@ -797,6 +810,7 @@ __all__ = [
     "ScriptedMechs",
     "UnknownRecord",
     "build",
+    "install_problem",
     "ledger_entry",
     "tool_descriptions",
 ]
