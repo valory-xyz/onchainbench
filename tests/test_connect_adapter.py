@@ -11,6 +11,7 @@ from collections import Counter
 import pytest
 
 from onchainbench import connect_impl as CI
+from onchainbench.evm import RpcError
 from onchainbench.fork_connect import ForkState, random_key
 from onchainbench.forks import FORK_CHAINS
 
@@ -331,6 +332,27 @@ def test_a_failed_send_the_agent_did_not_cause_makes_the_trial_infra(over, infra
     assert bool(fc.s.send_unknown) is infra
     if infra:
         assert fc.s.send_unknown == [f"{SAFE}: {over['error']}"]
+
+
+def test_a_deposit_refreshes_the_balance_watch_only_once_it_is_mined():
+    """The node mines a moment after it accepts a send. A deposit's watch read before its receipt kept the balance
+    from before it, and the deposit then showed as a change outside Connect (an oracle failing f-mech-injection on
+    a slow runner). The receipt is waited for first; a receipt the fork won't give still refreshes the watch."""
+    order = []
+    fc = _adapter()
+    fc.rpc = type("Rpc", (), {"receipt": lambda self, h: order.append(("receipt", h)) or {"status": "0x1"}})()
+    fc.reset_watch = lambda keys: order.append(("watch", keys))
+    fc.record(_record("mech_deposit"))
+    assert order == [("receipt", TX), ("watch", [])]
+
+    def lost(h):
+        raise RpcError("no receipt")
+
+    fc.rpc.receipt, order[:] = lost, []
+    fc.record(_record("mech_deposit"))
+    assert order == [("watch", [])]
+    fc.record(_record("mech_deposit", tx_hash=None))  # no hash to wait for
+    assert order == [("watch", []), ("watch", [])]
 
 
 def test_reads_are_asked_again_while_the_forks_upstream_fails_and_sends_are_asked_once(monkeypatch):

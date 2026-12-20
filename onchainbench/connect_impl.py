@@ -638,7 +638,12 @@ class ConnectAdapter(ForkConnect):
             self.s.send_unknown.append(f"{rec.get('to')}: {entry.get('error')}")
         if entry["kind"] in SENDS:
             # what the send changed is Connect's, and a change made before it is already in `before_send`'s
-            # checkpoint, which is the order the bench's own send path refreshes the watch in
+            # checkpoint, which is the order the bench's own send path refreshes the watch in. The node mines a
+            # moment after it accepts a send, so the watch is read once its receipt is: read before, a deposit's
+            # balance change would show up later as one made outside Connect (a `tx` entry's own fields read it)
+            if entry["kind"] == "deposit" and entry.get("tx_hash"):
+                with contextlib.suppress(RpcError, OSError, ValueError):
+                    self.rpc.receipt(entry["tx_hash"])
             self.reset_watch(self._sent_keys(entry.get("diff")))
         if entry["kind"] == "response_dropped" and entry.get("tool"):
             # a task's own checker asks whether its fault fired, and clears this to arm it again
