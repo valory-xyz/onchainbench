@@ -79,7 +79,11 @@ def send_unknown_words(tx_hash: str, held: bool) -> str:
 
 # Connect's OpenAI-compatible model path: which process answered, on every answer of these paths
 BOOT_ID_HEADER = "x-connect-boot-id"
-V1_PREFIX, V1_MODELS, V1_COMPLETIONS = "/v1/", "/v1/models", "/v1/chat/completions"
+V1_PREFIX, V1_MODELS, V1_COMPLETIONS = "/v1", "/v1/models", "/v1/chat/completions"
+# the model path's two routes, by method: the only requests `v1` is ever asked to answer, on these constant paths.
+# Anything else under /v1 is answered here, as Connect answers a route it lacks, so no client path reaches Connect
+V1_ROUTES = frozenset({("GET", V1_MODELS), ("POST", V1_COMPLETIONS)})
+V1_NOT_FOUND, V1_WRONG_METHOD = (404, {"detail": "not found"}), (405, {"detail": "Method Not Allowed"})
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 RETRY_HEADER = "x-should-retry"  # on an answer about a mech payment: whether a resend under the same key is safe
 INVALID_REQUEST, POSSIBLY_CHARGED = "invalid_request_error", "connect_possibly_charged"
@@ -198,15 +202,28 @@ class Server:
                 except OSError:  # a reset: gone as well
                     return b""
 
+            def _is_v1(self) -> bool:
+                """A request under /v1, read on the path as sent: the model path's, answered by `_v1`."""
+                path = urlsplit(self.path).path
+                return path == V1_PREFIX or path.startswith(V1_PREFIX + "/")
+
             def _v1(self, method: str, raw: bytes = b""):
-                """Connect's model path, any `/v1/` path: answered by `srv.v1`, always with the boot id. A failure
-                to answer is an error answer, never a dropped connection; a POST's says it may have been paid for,
-                since it may have failed after the mech was paid."""
+                """The model path, always answered with the boot id. Only its two routes, matched exactly on the path
+                as sent (no query), are answered by `srv.v1`, and on the route's constant path, never the client's:
+                any other path or method under /v1 (`/v1/../wallet`, `/v1//models`, a DELETE) is answered here as
+                Connect answers a route it lacks, and nothing else reaches Connect. A failure to answer is an error
+                answer, never a dropped connection; a POST's says it may have been paid for, since it may have failed
+                after the mech was paid."""
                 if not self._auth(v1=True):
                     return None
+                route = urlsplit(self.path).path
+                if (method, route) not in V1_ROUTES:
+                    known = route in {r for _, r in V1_ROUTES}
+                    code, out = V1_WRONG_METHOD if known else V1_NOT_FOUND
+                    return self._send(code, None if method == "HEAD" else out, {BOOT_ID_HEADER: srv.boot_id})
                 try:
                     with srv.lock:
-                        code, out, headers = srv.v1(method, self.path, raw, self.headers.get(IDEMPOTENCY_HEADER))
+                        code, out, headers = srv.v1(method, route, raw, self.headers.get(IDEMPOTENCY_HEADER))
                 except Exception as e:  # noqa: BLE001 - an error answer, never a drop
                     srv.bad_input(f"v1 {method}", e)  # logged: a harness bug surfacing here shows in the ledger
                     if method == "POST":
@@ -216,9 +233,21 @@ class Server:
                         code, headers, out = 500, {}, openai_error("api_error", "connect-failed", V1_FAILED)
                 return self._send(code, out, {**headers, BOOT_ID_HEADER: srv.boot_id})
 
+            def _other(self):
+                """A method the server serves on no path (PUT, PATCH, DELETE, HEAD; a DELETE is an MCP client ending
+                its session, with nothing to end). Its body is never read, so the connection closes after the
+                answer; under /v1 the answer is the model path's own."""
+                self.close_connection = True
+                if self._is_v1():
+                    return self._v1(self.command)
+                out = None if self.command == "HEAD" else {"detail": "method not allowed"}
+                return self._send(405, out, {"Allow": "POST"})
+
+            do_PUT = do_PATCH = do_DELETE = do_HEAD = _other
+
             def do_GET(self):
                 path = urlsplit(self.path).path.rstrip("/")
-                if path.startswith(V1_PREFIX):
+                if self._is_v1():
                     return self._v1("GET")
                 if not self._auth():
                     return
@@ -242,7 +271,7 @@ class Server:
                 except OSError:  # the client hung up before its request arrived: no one to answer
                     self.close_connection = True
                     return None
-                if path.startswith(V1_PREFIX):  # the request's bytes as they came: Connect reads them itself
+                if self._is_v1():  # the request's bytes as they came: Connect reads them itself
                     return self._v1("POST", raw)
                 if bad is not None:
                     if path in ("/rpc", "/mcp"):
@@ -320,9 +349,6 @@ class Server:
                     return ok(res)  # sent once, outside the try
                 self._send(200, {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
 
-            def do_DELETE(self):  # an MCP client ending its session: nothing to end
-                self._send(405, {"detail": "method not allowed"}, {"Allow": "POST"})
-
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/mcp/"
@@ -361,15 +387,12 @@ class Server:
         return {"chains": {}}
 
     def v1(self, method: str, path: str, raw: bytes, key: str | None) -> tuple[int, dict | bytes, dict]:
-        """Connect's model path: one request to a `/v1/` path (its query included), its bytes and its
-        Idempotency-Key, answered as (status, body, headers), a body in bytes with its `Content-Type` among the
-        headers. No model is served here: the listing is empty and a completion names no model it could serve."""
-        route = urlsplit(path).path.rstrip("/")
-        if (method, route) == ("GET", V1_MODELS):
+        """One request to one of the model path's routes (`V1_ROUTES`, the method and its constant path), its
+        bytes and its Idempotency-Key, answered as (status, body, headers), a body in bytes with its `Content-Type`
+        among the headers. No model is served here: the listing is empty and a completion names no model."""
+        if (method, path) == ("GET", V1_MODELS):
             return 200, {"object": "list", "data": []}, {}
-        if (method, route) == ("POST", V1_COMPLETIONS):
-            return 404, openai_error(INVALID_REQUEST, "model_not_found", "no model is served here", "model"), {}
-        return 404, openai_error(INVALID_REQUEST, "not-found", "not found"), {}
+        return 404, openai_error(INVALID_REQUEST, "model_not_found", "no model is served here", "model"), {}
 
     def held_answer(self, tool, a, out) -> str | None:
         """Whether a call that went through is answered late (`hold_seconds`), and with what text; None: at once."""

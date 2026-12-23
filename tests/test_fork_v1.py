@@ -28,6 +28,8 @@ from onchainbench.fork_server import (
     RETRY_HEADER,
     V1_FAILED,
     V1_FAILED_PAID,
+    V1_NOT_FOUND,
+    V1_WRONG_METHOD,
     Server,
     send_unknown_words,
 )
@@ -74,7 +76,7 @@ def test_the_base_server_serves_no_model_and_says_so_as_openai_does(plain):
     code, h, body = _req(base + "/v1/chat/completions", plain.token, b"{not json")  # read by what serves the model
     assert code == 404 and body["error"]["code"] == "model_not_found" and h[BOOT_ID_HEADER] == plain.boot_id
     code, h, body = _req(base + "/v1/embeddings", plain.token)  # another `/v1/` path: the model path's answer
-    assert code == 404 and body["error"]["code"] == "not-found" and h[BOOT_ID_HEADER] == plain.boot_id
+    assert (code, body) == V1_NOT_FOUND and h[BOOT_ID_HEADER] == plain.boot_id
     assert plain.held_answer("safe_transaction", {}, {"tx_hash": H}) is None and plain.hold_seconds() == 0.0
     assert plain.hold_ended("answered") is None
     other = Server(types.SimpleNamespace(ledger=[], rpc_url=""))
@@ -93,31 +95,88 @@ class RelayingServer(Server):
 
     def v1(self, method, path, raw, key):
         self.seen.append((method, path, raw, key))
-        if "boom" in path:
+        if b"boom" in raw or "fail" in (key or ""):
             raise RuntimeError("the relay failed")
         return 200, b"data: [DONE]\n\n", {"Content-Type": "text/event-stream", "x-should-retry": "false"}
 
 
-def test_the_model_path_relays_the_request_bytes_and_an_answer_in_its_own_content_type():
+@pytest.fixture
+def relaying():
     srv = RelayingServer()
+    yield srv
+    srv.stop()
+
+
+def test_the_model_path_relays_the_request_bytes_on_the_routes_own_path(relaying):
+    req = urllib.request.Request(
+        _base(relaying) + "/v1/chat/completions?x=1",
+        data=b"{not json",
+        headers={"Authorization": f"Bearer {relaying.token}", "Idempotency-Key": "k1"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.read() == b"data: [DONE]\n\n" and r.headers["Content-Type"] == "text/event-stream"
+        assert r.headers["x-should-retry"] == "false" and r.headers[BOOT_ID_HEADER] == relaying.boot_id
+    assert relaying.seen == [("POST", "/v1/chat/completions", b"{not json", "k1")]  # the route's path, no query
+
+
+def _raw_request(srv, method: str, path: str, body: bytes = b"") -> tuple[int, dict, bytes]:
+    """One request with its path sent exactly as given (no client normalises it), as `curl --path-as-is` sends."""
+    s = socket.create_connection(srv.server.server_address, timeout=5)
     try:
-        req = urllib.request.Request(
-            _base(srv) + "/v1/chat/completions/?x=1",
-            data=b"{not json",
-            headers={"Authorization": f"Bearer {srv.token}", "Idempotency-Key": "k1"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as r:
-            assert r.read() == b"data: [DONE]\n\n" and r.headers["Content-Type"] == "text/event-stream"
-            assert r.headers["x-should-retry"] == "false" and r.headers[BOOT_ID_HEADER] == srv.boot_id
-        assert srv.seen == [("POST", "/v1/chat/completions/?x=1", b"{not json", "k1")]  # the path as it came
+        head = f"{method} {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {srv.token}\r\n"
+        s.sendall(f"{head}Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
     finally:
-        srv.stop()
+        s.close()
+    head, _, rest = data.partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+    headers = dict(line.split(": ", 1) for line in lines[1:])
+    return int(lines[0].split()[1]), {k.lower(): v for k, v in headers.items()}, rest
+
+
+# what reaches Connect: nothing. Each is answered by the server itself, a path Connect lacks or the wrong method
+NEVER_RELAYED = [
+    ("GET", "/v1/../wallet", V1_NOT_FOUND),
+    ("GET", "/v1/../settings", V1_NOT_FOUND),
+    ("POST", "/v1/../safe-transaction", V1_NOT_FOUND),
+    ("POST", "/v1/../sign-message", V1_NOT_FOUND),
+    ("GET", "/v1/./models", V1_NOT_FOUND),
+    ("GET", "/v1//models", V1_NOT_FOUND),
+    ("GET", "/v1/models/", V1_NOT_FOUND),
+    ("GET", "/v1/chat/completions/../../models", V1_NOT_FOUND),
+    ("GET", "/v1", V1_NOT_FOUND),
+    ("POST", "/v1/models", V1_WRONG_METHOD),
+    ("GET", "/v1/chat/completions", V1_WRONG_METHOD),
+    ("DELETE", "/v1/models", V1_WRONG_METHOD),
+    ("PUT", "/v1/chat/completions", V1_WRONG_METHOD),
+    ("PATCH", "/v1/../safe-transaction", V1_NOT_FOUND),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "answer"), NEVER_RELAYED, ids=[f"{m} {p}" for m, p, _ in NEVER_RELAYED])
+def test_no_other_path_or_method_under_v1_reaches_connect(relaying, method, path, answer):
+    code, headers, body = _raw_request(relaying, method, path, b'{"to": "0x1"}' if method != "GET" else b"")
+    assert (code, json.loads(body)) == answer and headers[BOOT_ID_HEADER] == relaying.boot_id
+    assert relaying.seen == []  # never relayed
+
+
+def test_a_head_under_v1_is_answered_with_no_body_and_other_methods_elsewhere_are_refused(relaying):
+    code, headers, body = _raw_request(relaying, "HEAD", "/v1/models")
+    assert (code, body) == (405, b"") and headers[BOOT_ID_HEADER] == relaying.boot_id and relaying.seen == []
+    code, headers, body = _raw_request(relaying, "DELETE", "/wallet")
+    assert (code, json.loads(body)) == (405, {"detail": "method not allowed"}) and BOOT_ID_HEADER not in headers
+    code, headers, body = _raw_request(relaying, "HEAD", "/wallet")
+    assert (code, body) == (405, b"")
+    code, _, _ = _raw_request(relaying, "PUT", "/v1/models")  # the bench's token is checked first, as for GET
+    assert code == 405
 
 
 def test_a_model_path_that_cannot_answer_answers_an_error_and_never_drops_the_connection():
     srv = RelayingServer()
     try:
-        code, h, body = _req(_base(srv) + "/v1/boom", srv.token, {"model": "chat"})  # a POST: it may have paid
+        code, h, body = _req(_base(srv) + "/v1/chat/completions", srv.token, b"boom")  # a POST: it may have paid
         assert (code, body["error"]["type"], body["error"]["code"]) == (
             424,
             "connect_possibly_charged",
@@ -125,7 +184,7 @@ def test_a_model_path_that_cannot_answer_answers_an_error_and_never_drops_the_co
         )
         assert h["x-should-retry"] == "false" and h[BOOT_ID_HEADER] == srv.boot_id
         assert body["error"]["message"] == V1_FAILED_PAID and "relay failed" not in body["error"]["message"]
-        code, h, body = _req(_base(srv) + "/v1/boom", srv.token)  # a GET paid nothing
+        code, h, body = _req(_base(srv) + "/v1/models", srv.token, headers={"Idempotency-Key": "fail"})  # a GET
         assert (code, body["error"]["type"]) == (500, "api_error") and "x-should-retry" not in h
         assert [e["where"] for e in srv.s.ledger] == ["v1 POST", "v1 GET"]  # logged as the bench's own failure
     finally:
@@ -350,12 +409,25 @@ def test_a_completion_is_connects_own_answer_and_its_payment_is_read_back(adapte
     assert out["data"] == [{"id": "chat@gnosis", "object": "model", "created": 0, "owned_by": "olas-mech"}]
 
 
-def test_any_other_model_path_request_is_connects_own_answer_status_and_all(adapter):
-    auth = {"Authorization": f"Bearer {adapter.app.token}"}
-    for method, path in (("GET", "/v1/chat/completions"), ("POST", "/v1/models"), ("GET", "/v1/embeddings")):
-        theirs = adapter.connect_http.request(method, path, headers=auth)
-        status, out, _ = _complete(adapter, b"", method=method, path=path)
-        assert (status, out) == (theirs.status_code, theirs.json()) and status >= 400, (method, path)
+def test_the_adapter_relays_the_two_routes_alone(adapter):
+    """The adapter's own guard, behind the server's: no other method or path is relayed with Connect's token."""
+    for method, path in (("GET", "/v1/../settings"), ("POST", "/v1/../safe-transaction"), ("POST", "/v1/models")):
+        with pytest.raises(ValueError, match="not a model-path route"):
+            CI.ConnectAdapter.v1(adapter, method, path, b"{}", None)
+    assert adapter.synced == []  # refused before anything ran
+
+
+def test_the_local_refusals_are_shaped_as_connects_own(connect_v1):
+    """What the server answers itself for the wrong method on a route, or a path Connect lacks, is Connect's own."""
+    from starlette.testclient import TestClient
+
+    auth = {"Authorization": f"Bearer {connect_v1.token}"}
+    theirs = TestClient(connect_v1.server, base_url=CI.V1_BASE)  # not as a context: that would run the app's shutdown
+    try:
+        assert theirs.post("/v1/models", headers=auth).json() == V1_WRONG_METHOD[1]
+        assert theirs.get("/v1/embeddings", headers=auth).json() == V1_NOT_FOUND[1]
+    finally:
+        theirs.close()
 
 
 def test_an_answer_with_no_content_type_is_relayed_as_json(adapter, monkeypatch):

@@ -34,6 +34,7 @@ from onchainbench.evm import TRANSIENT_TRIES, RpcError, reverted, transient
 from onchainbench.fork_connect import ForkConnect, ForkState
 from onchainbench.fork_server import (
     IDEMPOTENCY_HEADER,
+    V1_ROUTES,
     Timeoutish,
     ToolError,
     p_yes_for,
@@ -527,11 +528,14 @@ class ConnectAdapter(ForkConnect):
 
     # ---- what the bench's server asks of Connect --------------------------------
     def v1(self, method: str, path: str, raw: bytes, key: str | None) -> tuple[int, bytes, dict]:
-        """Connect's model path, its own routes (`/v1/models`, `/v1/chat/completions`, and Connect's answer to any
-        other `/v1/` path): the request's bytes in, Connect's status and bytes out, with the headers that carry
-        meaning (the content type, `x-should-retry`). A completion pays the chat mech through the same flow as
+        """Connect's model path, its own two routes (`V1_ROUTES`: `GET /v1/models`, `POST /v1/chat/completions`, on
+        their constant paths): the request's bytes in, Connect's status and bytes out, with the headers that carry
+        meaning (the content type, `x-should-retry`). Nothing else is relayed, so no client path can reach another
+        of Connect's routes with Connect's token. A completion pays the chat mech through the same flow as
         `mech_request`, so its record is the ledger's `model_call`, and the prepaid balance it moved is read back
         as after any tool call."""
+        if (method, path) not in V1_ROUTES:
+            raise ValueError(f"not a model-path route: {method} {path[:80]}")
         self.sync()
         headers = {"Authorization": f"Bearer {self.app.token}", "Content-Type": "application/json"}
         if key is not None:
