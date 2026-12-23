@@ -50,7 +50,7 @@ _IMPORT = threading.Lock()  # one resolution at a time: a run gives each worker 
 
 REINSTALL = "reinstall the bench (uv sync, or uv pip install -e '.[dev]')"
 NO_PACKAGE = f"the connect package (olas-connect) is not installed, and the bench depends on it: {REINSTALL}"
-PINNED = "0.1.27"  # pyproject.toml's pin: trials on another Connect are never one run with these
+PINNED = "0.1.32"  # pyproject.toml's pin: trials on another Connect are never one run with these
 
 # Connect's test interface, item by item: the name the interface publishes for each item, and what carries it.
 # The names live here and nowhere else - the adapter reaches the interface through the values, and no docstring

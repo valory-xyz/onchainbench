@@ -32,7 +32,7 @@ dependencies = [
   "litellm>=1.60",
   # Connect itself: its own server answers the agent's tools, through its test interface (connect_impl.py). Pinned:
   # a different version is a different system under test, and run provenance records it (python_packages)
-  "olas-connect==0.1.27",
+  "olas-connect==0.1.32",
   "pyyaml>=6",
   "zstandard>=0.22",  # Foundry >= 1.9's compressed fork cache (fork_util.read_cache)
 ]

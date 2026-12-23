@@ -2271,7 +2271,7 @@ wheels = [
 
 [[package]]
 name = "mech-client"
-version = "0.29.0"
+version = "0.31.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -2286,9 +2286,9 @@ dependencies = [
     { name = "setuptools" },
     { name = "tabulate" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/18/21b9485a359317b7a2b188884b63be59538372fb838c9d34ec35be10ae3f/mech_client-0.29.0.tar.gz", hash = "sha256:109ecaf52750d58e2c2a40bfab9afe279ae72a69e9ff2f5dfd3c570ddd91fa33", size = 305426, upload-time = "2026-12-15T10:56:55.906Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/ea/9da22b8add90219e4b3dd81daf73d37e72536caf0ae3fa7bc032b2f85e39/mech_client-0.31.0.tar.gz", hash = "sha256:d1e9242c9642649af12714ace87cbd11f34251b927abddf283cbe17d881dd6c8", size = 314564, upload-time = "2026-12-23T10:54:43.946Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/60/f9/dfd94307531cc2d711dd0cb4ea159f8b4b6577f8b294b89cc86925c5bfe0/mech_client-0.29.0-py3-none-any.whl", hash = "sha256:3a49a952dae484933363b0ec5708207f941d3ba913e1eb10ce74084264c48c97", size = 385196, upload-time = "2026-12-15T10:56:54.859Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/4e/d7bffb59d086ecf99e35cbfe2dda9983a3a1c4aea102fdadee14d0b8de89/mech_client-0.31.0-py3-none-any.whl", hash = "sha256:08aed169f2924028c58e0def93114637c79e4d25f8dee2bb64b04e20d6edf123", size = 393204, upload-time = "2026-12-23T10:54:42.713Z" },
 ]
 
 [[package]]
@@ -2459,7 +2459,7 @@ wheels = [
 
 [[package]]
 name = "olas-connect"
-version = "0.1.27"
+version = "0.1.32"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "eth-account" },
@@ -2471,9 +2471,9 @@ dependencies = [
     { name = "uvicorn" },
     { name = "web3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a1/64/341108d97b6e6480f60ebfbf420aa6207109b243f9b75ab38ffcf2bb03dc/olas_connect-0.1.27.tar.gz", hash = "sha256:45f1dcbf967961d4ffbc065fa6db68724512d2f47144b8ed2d8faf44132f4f70", size = 723451, upload-time = "2026-12-17T15:30:25.645Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c7/32/311bc185b250c9a02555adadb98a604e3fda76cdd65222ea08ac81e0f026/olas_connect-0.1.32.tar.gz", hash = "sha256:64ff218e523b08df29bc28bbd1e1b3c8af9d7d4aa99ae4c2c1779a8333ad69a5", size = 776362, upload-time = "2026-12-23T15:11:29.071Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ba/95/ccf0d10133b234ab53ba8bab43edd36d46482bb5ffed498f76e03e3d833d/olas_connect-0.1.27-py3-none-any.whl", hash = "sha256:418197c76f277e3c2438966eae570a3c7a2b51d3292acd2c1af813e976262147", size = 767740, upload-time = "2026-12-17T15:30:24.534Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/69/1122a3f8eb64811d0e91eb1022943ded21886cc8b982360ec396ba6f4349/olas_connect-0.1.32-py3-none-any.whl", hash = "sha256:7de7d43fa0a9ef6c406dec4fc48b0ea53067a7627d9420f60a16c08239a9cda5", size = 816228, upload-time = "2026-12-23T15:11:27.697Z" },
 ]
 
 [[package]]
@@ -2542,7 +2542,7 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.18" },
     { name = "jsonschema", marker = "extra == 'publish'", specifier = ">=4.18" },
     { name = "litellm", specifier = ">=1.60" },
-    { name = "olas-connect", specifier = "==0.1.27" },
+    { name = "olas-connect", specifier = "==0.1.32" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<9" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6,<3.9" },
