@@ -481,8 +481,8 @@ def test_a_missing_harness_refuses_the_run_before_any_trial(tmp_path, monkeypatc
     # the Python CLIs: present, and new enough for the arm's command line
     (tmp_path / "ocb-agent").write_text("")
     with monkeypatch.context() as m:
-        m.setattr(A, "cli_package", lambda kind: {"version": "0.0.9", "dir": "/x"})
-        assert A.harness_problem("olas-ocb-agent") == "its CLI is olas-ocb-agent 0.0.9; the arm needs 0.1.0 or later"
+        m.setattr(A, "cli_package", lambda kind: {"version": "0.1.3", "dir": "/x"})  # no connect: model path
+        assert A.harness_problem("olas-ocb-agent") == "its CLI is olas-ocb-agent 0.1.3; the arm needs 0.1.4 or later"
         m.setattr(A, "cli_package", lambda kind: {"version": A.OCB_AGENT_VERSION, "dir": "/x"})
         assert A.harness_problem("olas-ocb-agent-mech") is None
         # olas-ocb-agent at exactly its pin: another version found first never runs silently

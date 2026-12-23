@@ -34,7 +34,7 @@ A "best" claim needs all of these, not just the pass rate.
 
 ## The suite
 
-**73 open tasks** in this repo, for development and tuning, and a **private held-out set**
+**74 open tasks** in this repo, for development and tuning, and a **private held-out set**
 (`onchainbench-heldout`) for the headline. Held-out tasks are written separately from the spec, frozen,
 and never used for tuning: no harness change may be based on a held-out result. A fingerprint of the
 held-out set (`python -m onchainbench.freeze --commit`) is published before each run. The open set runs on

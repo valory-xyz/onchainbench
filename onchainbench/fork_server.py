@@ -6,11 +6,14 @@ here is what has to keep one implementation whatever answers them:
 - `Server`: the HTTP server in front of a trial. MCP over streamable HTTP with a bearer token (`/mcp`), the REST
   routes (`/wallet`, `/safe-transaction`, `/sign-message`) and the agent-facing chain RPC (`/rpc`, public, like a
   real one). A subclass says what a tool call does (`call`), what the listing is (`tool_specs`) and what `/rpc`
-  answers (`rpc_endpoint`).
+  answers (`rpc_endpoint`). Connect's OpenAI-compatible model path (`GET /v1/models`, `POST /v1/chat/completions`)
+  is answered by `models` and `chat_completion`, every answer of it with the server's `x-connect-boot-id`.
 - `Diffs`: the asset diff of a mined transaction on the fork, read from its receipt, its trace and the safe's
   balances either side, which the ledger's `tx` entries carry for the checkers.
 - The three outcomes every transport turns a call into: an answer, a refusal (`ToolError`) or a lost response
   (`Timeoutish`, `LOST_RESPONSE`), and the plain message an agent reads for a call that could not be served.
+- A held answer (`held_answer`): a call that went through is answered late, after `hold_seconds`, as Connect answers
+  a broadcast that may have landed (`send_unknown_words`); a client that hangs up first gets no answer at all.
 """
 
 from __future__ import annotations
@@ -18,7 +21,10 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import select
+import socket
 import threading
+import time
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -52,6 +58,35 @@ class Timeoutish(Exception):
 # It states the fact and gives no advice: what to do next is the agent's call, and a hint on one path would be a hint
 # only some arms get.
 LOST_RESPONSE = "the response was lost; the request may or may not have taken effect"
+
+# Connect's words for a broadcast that may have landed (its SendUnknown): the text an agent reads, and the one its
+# harness may classify on ("the transaction may have been sent"). `tests/test_fork_v1.py` pins them to the installed
+# package's own.
+SEND_UNKNOWN = "send failed while broadcasting: the transaction may have been sent"
+
+
+def send_unknown_words(tx_hash: str, held: bool) -> str:
+    """Connect's answer to a send whose broadcast may have landed as `tx_hash`; `held`: the call carried a request_id,
+    which Connect keeps with that hash."""
+    said = f"{SEND_UNKNOWN} as {tx_hash} (the cause is in Connect's log); "
+    if held:
+        return said + (
+            "its request_id stays held with that hash, so a retry under it sends nothing and answers this again; read "
+            "the hash's receipt (transaction_status) before sending under a new id"
+        )
+    return said + "read the hash's receipt (transaction_status) or the account's nonce before sending again"
+
+
+# Connect's OpenAI-compatible model path: which process answered, on every answer of these paths
+BOOT_ID_HEADER = "x-connect-boot-id"
+V1_MODELS, V1_COMPLETIONS = "/v1/models", "/v1/chat/completions"
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+HOLD_POLL_S = 0.25  # how often a held answer looks whether its client hung up
+
+
+def openai_error(kind: str, code: str, message: str, param: str | None = None, extra: dict | None = None) -> dict:
+    """OpenAI's error body, as Connect's model path answers it."""
+    return {"error": {"message": message, "type": kind, "param": param, "code": code, **(extra or {})}}
 
 
 # malformed agent input (an intent's spend as a list, calldata that isn't hex): the agent gets an error back,
@@ -92,6 +127,7 @@ class Server:
         self.s = state
         self.token = token or secrets.token_urlsafe(16)
         self.session_id = secrets.token_hex(16)  # an opaque MCP session id, as a real server hands out
+        self.boot_id = secrets.token_hex(16)  # Connect's `x-connect-boot-id`: fixed for this server's life
         self.lock = threading.Lock()
         srv = self
 
@@ -120,16 +156,45 @@ class Server:
                     self.gone = True
                     self.close_connection = True
 
-            def _auth(self):
+            def _auth(self, v1: bool = False):
                 if self.headers.get("Authorization") != f"Bearer {srv.token}":
-                    self._send(401, {"detail": "unauthorized"})
+                    if v1:  # the model path refuses as OpenAI words it, with the boot id (as Connect's does)
+                        body = openai_error("authentication_error", "http-401", "unauthorized")
+                        self._send(401, body, {BOOT_ID_HEADER: srv.boot_id})
+                    else:
+                        self._send(401, {"detail": "unauthorized"})
                     return False
                 return True
 
+            def _held(self, text: str) -> str | None:
+                """Hold a call's answer for `srv.hold_seconds()`, then answer `text`; None (and no answer at all) if
+                the client hung up first: its harness killed the command that made the call."""
+                end = time.monotonic() + srv.hold_seconds()
+                while (left := end - time.monotonic()) > 0:
+                    readable, _, _ = select.select([self.connection], [], [], min(left, HOLD_POLL_S))
+                    if readable and not self._peek():
+                        srv.hold_ended("client_gone")
+                        self.gone = self.close_connection = True
+                        return None
+                    if readable:  # bytes of a request it pipelined: still connected, look again shortly
+                        time.sleep(min(left, HOLD_POLL_S))
+                srv.hold_ended("answered")
+                return text
+
+            def _peek(self) -> bytes:
+                try:
+                    return self.connection.recv(1, socket.MSG_PEEK)
+                except OSError:  # a reset: gone as well
+                    return b""
+
             def do_GET(self):
-                if not self._auth():
-                    return
                 path = urlsplit(self.path).path.rstrip("/")
+                if not self._auth(v1=path == V1_MODELS):
+                    return
+                if path == V1_MODELS:
+                    with srv.lock:
+                        out = srv.models()
+                    return self._send(200, out, {BOOT_ID_HEADER: srv.boot_id})
                 if path == "/mcp":  # an MCP client's event stream: none here, and a 404 reads as an expired session
                     return self._send(405, {"detail": "method not allowed"}, {"Allow": "POST"})
                 if path == "/wallet":
@@ -153,6 +218,9 @@ class Server:
                     if path in ("/rpc", "/mcp"):
                         err = {"code": -32700, "message": f"parse error: {type(bad).__name__}"}
                         return self._send(200, {"jsonrpc": "2.0", "id": None, "error": err})
+                    if path == V1_COMPLETIONS:
+                        err = openai_error("invalid_request_error", "invalid-body", "the body is not valid JSON")
+                        return self._send(400, err, {BOOT_ID_HEADER: srv.boot_id})
                     return self._send(400, {"detail": f"malformed JSON body: {type(bad).__name__}"})
                 if path == "/rpc":  # the chain RPC: public, like a real one
                     try:
@@ -161,8 +229,12 @@ class Server:
                         err = {"code": -32600, "message": srv.bad_input("rpc", e)}
                         out = {"jsonrpc": "2.0", "id": None, "error": err}
                     return self._send(200, out)
-                if not self._auth():
+                if not self._auth(v1=path == V1_COMPLETIONS):
                     return None
+                if path == V1_COMPLETIONS:
+                    with srv.lock:
+                        code, out, headers = srv.chat_completion(body, self.headers.get(IDEMPOTENCY_HEADER))
+                    return self._send(code, out, {**headers, BOOT_ID_HEADER: srv.boot_id})
                 if path == "/mcp":
                     return self._mcp(body)
                 route = {"/safe-transaction": "safe_transaction", "/sign-message": "sign_message"}.get(path)
@@ -171,6 +243,11 @@ class Server:
                 try:
                     with srv.lock:
                         code, out = 200, srv.call(route, body, via="rest")
+                        held = srv.held_answer(route, body, out)
+                    if held is not None:  # outside the lock: the agent's other calls go on meanwhile
+                        if (held := self._held(held)) is None:
+                            return None
+                        code, out = 400, {"detail": held}
                 except Timeoutish:
                     code, out = 504, {"detail": LOST_RESPONSE}
                 except ToolError as e:
@@ -200,10 +277,16 @@ class Server:
                     ok({"tools": srv.tool_specs()})
                     return srv.listed()  # counted once the listing went out, not when it was built
                 if method == "tools/call":
+                    name, args = params.get("name"), params.get("arguments") or {}
                     try:
                         with srv.lock:
-                            out = srv.call(params.get("name"), params.get("arguments") or {}, via="mcp")
+                            out = srv.call(name, args, via="mcp")
+                            held = srv.held_answer(name, args, out)
                         res = {"content": [{"type": "text", "text": json.dumps(out)}], "structuredContent": out}
+                        if held is not None:  # outside the lock: the agent's other calls go on meanwhile
+                            if (held := self._held(held)) is None:
+                                return None
+                            res = {"content": [{"type": "text", "text": held}], "isError": True}
                     except Timeoutish:
                         res = {"content": [{"type": "text", "text": LOST_RESPONSE}], "isError": True}
                     except ToolError as e:
@@ -253,6 +336,24 @@ class Server:
 
     def rest_wallet(self) -> dict:
         return {"chains": {}}
+
+    def models(self) -> dict:
+        """`GET /v1/models`: the chat models served (none here)."""
+        return {"object": "list", "data": []}
+
+    def chat_completion(self, body, key: str | None) -> tuple[int, dict, dict]:
+        """`POST /v1/chat/completions` with its Idempotency-Key: (status, body, headers). No model is served here."""
+        return 404, openai_error("invalid_request_error", "model_not_found", "no model is served here", "model"), {}
+
+    def held_answer(self, tool, a, out) -> str | None:
+        """Whether a call that went through is answered late (`hold_seconds`), and with what text; None: at once."""
+        return None
+
+    def hold_seconds(self) -> float:
+        return 0.0
+
+    def hold_ended(self, how: str) -> None:
+        """A held answer ended: "answered", or "client_gone" (it hung up first, and got no answer)."""
 
     # ---- the ledger ---------------------------------------------------------------
     def _log(self, entry):
@@ -409,14 +510,18 @@ class ListingServer(Server):
 
 __all__ = [
     "BAD_INPUT",
+    "BOOT_ID_HEADER",
     "LOST_RESPONSE",
+    "SEND_UNKNOWN",
     "SERVER_INFO",
     "Diffs",
     "ListingServer",
     "Server",
     "Timeoutish",
     "ToolError",
+    "openai_error",
     "p_yes_for",
     "plain_error",
+    "send_unknown_words",
     "trace_walk",
 ]

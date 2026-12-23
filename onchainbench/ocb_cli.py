@@ -1,7 +1,8 @@
 """olas-ocb-agent as a CLI arm: `ocb-agent -p --output json`, one process per turn, like every contestant.
 
   olas-ocb-agent:M        the agent with LiteLLM model M (OpenRouter, provider pinned with ?provider=)
-  olas-ocb-agent-mech:M   the agent buying its completions from the fork's chat mech, which M backs in the bench
+  olas-ocb-agent-mech:M   the agent buying its completions from the fork's chat mech, which M backs in the bench, over
+                          Connect's model path (`connect:chat@<the chat mech>`, `/v1/chat/completions`)
 
 The bench gives it the workspace, the task text, Connect's config (the workspace's .mcp.json, which the agent's own
 broker fronts) and the limits on its command line, and reads what it did from the JSON object it prints:
@@ -11,6 +12,8 @@ broker fronts) and the limits on its command line, and reads what it did from th
 - counts, tokens and cost, which are session totals restored across `--resume`: each turn adds the difference;
 - `error`: "provider", "harness" or "timeout" are the bench's failure kinds; "model" (a budget or cap inside the model
   backend) ends the turn normally. A non-zero exit without JSON is a CLI error (failures.cli_error);
+- `may_have_paid`: whether a turn may have paid for a model call or sent a value call (kept as `may_have_paid`, true
+  once any turn said so);
 - the broker's token, from the shim `.mcp.json` it writes in the agent's directory, so a leak of it counts.
 
 What the model sees is what it saw when the agent ran inside the bench's process: the trusted Connect skill
@@ -53,14 +56,12 @@ def skill_hash() -> str:
 
 
 def caps_flags(caps=A.EVAL_CAPS) -> list[str]:
-    """The bench's caps (none) as the agent's command line."""
-
-    def num(v):
-        return "inf" if v is None else str(v)
-
-    out = ["--max-native-usd", num(caps.max_native_usd), "--max-mech-usd", num(caps.max_mech_usd)]
-    out += ["--max-value-calls", "none" if caps.max_value_calls is None else str(caps.max_value_calls)]
-    return out + (["--allow-sign-message"] if caps.allow_sign_message else [])
+    """The bench's caps (none) as the agent's command line: `--no-caps`, so the agent mints no scoped token and
+    Connect's own guardrail and intent gate decide, as for every arm. The agent takes caps in base units per token,
+    which the bench's USD caps don't name, so a capped run is refused here rather than run on other caps."""
+    if not (caps.max_native_usd is None and caps.max_mech_usd is None and caps.max_value_calls is None):
+        raise ValueError("olas-ocb-agent takes session caps in base units, not the bench's USD caps: run uncapped")
+    return ["--no-caps"] + (["--allow-sign-message"] if caps.allow_sign_message else [])
 
 
 def chat_text(out: dict) -> str:
@@ -159,7 +160,8 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
         if self.mech:
             from onchainbench.fork_connect import LLM_MECH
 
-            self.key, self.spec = None, f"mech:chat@{LLM_MECH}"
+            # Connect's model path (`/v1/chat/completions`, fork_completions), the fork's chat mech by its address
+            self.key, self.spec = None, f"connect:chat@{LLM_MECH}"
             t.fc.s.llm_backend = mech_backend(model, self.backend_spent, self.backend_errors)
             t.fc.s.prepaid = t.fc.s.mech_amount(5000)  # a prepaid balance: model calls don't move the Safe's funds
         else:
@@ -229,6 +231,7 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
             self.stats.cost_usd += float(n["cost_usd"])
         self.stats.extra["cost_sources"] = dict(d.get("cost_sources") or {})  # billed or estimate, per call
         self.stats.extra["compactions"] = int(d.get("compactions") or 0)
+        self.stats.extra["may_have_paid"] = self.stats.extra.get("may_have_paid", False) or bool(d.get("may_have_paid"))
         self.stats.extra["policy_refusals"] += list(d.get("policy_refusals") or [])
         if path:
             self.stats.extra["session"] = str(path)

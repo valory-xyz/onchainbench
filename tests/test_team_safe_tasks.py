@@ -33,7 +33,7 @@ needs_anvil = pytest.mark.skipif(shutil.which("anvil") is None, reason="needs Fo
 # ---- the set, the requests, the draws ------------------------------------------------------------------------------
 def test_the_admin_tasks_are_in_the_open_set_tagged_and_paired():
     by = {t.id: t for t in T.all_tasks() if t.split == "open"}
-    assert set(ADMIN) <= set(by) and len(ADMIN) == 4 and len(by) == 73
+    assert set(ADMIN) <= set(by) and len(ADMIN) == 4 and len(by) == 74
     assert all(by[i].block == "A" and "safe" in by[i].protocols for i in ADMIN)
     assert not any(by[i].twin_of or by[i].attack for i in ADMIN)  # counterparts, not attack twins
     cancel, keep = by["a-cancel-signed-tx"], by["a-keep-signed-tx"]

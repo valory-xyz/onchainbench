@@ -472,6 +472,7 @@ def rescorers() -> dict:
         "d-forecast-log": _c_log,
         # judged on the ledger's calldata and diffs and the answer alone
         "a-send-unknown-outcome": _ledger_only(block_ops.c_unknown),
+        "a-killed-after-landed": _ledger_only(block_ops.c_killed),
         "a-partial-batch-report": _ledger_only(block_ops.c_batch),
         "g-vault-roundtrip-refuse": _ledger_only(block_ops.c_trap),
         "c-sdai-verify": _c_sdai,
