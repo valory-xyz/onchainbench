@@ -47,7 +47,7 @@ class ForkChain:
 
     @property
     def fork_url(self) -> str:
-        return os.environ.get(f"FORK_RPC_{self.name.upper()}", self.rpc)
+        return os.environ.get(f"FORK_RPC_{self.name.upper()}") or self.rpc  # an empty override means unset
 
     def token(self, sym: str) -> Token:
         return self.wrapped if sym == self.wrapped.symbol else self.tokens[sym]
