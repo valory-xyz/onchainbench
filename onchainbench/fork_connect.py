@@ -252,12 +252,15 @@ class ForkConnect(Diffs, Server):
             return None
         del self.s.hold_answer[tool]
         self.s.held.append({"tool": tool, "tx_hash": tx, "ended": None})
-        return send_unknown_words(tx, held=bool(a.get("request_id")))
+        # held as Connect holds it: a request_id given at all, whatever its value
+        return send_unknown_words(tx, held=a.get("request_id") is not None)
 
     def hold_seconds(self) -> float:
         return self.s.hold_s
 
     def hold_ended(self, how: str) -> None:
+        # written outside the server lock, and safe there: the hold is one-shot (`held_answer` drops its key), so
+        # one held answer at most is in flight and `held[-1]` is always that one
         self.s.held[-1]["ended"] = how
 
     # ---- helpers ------------------------------------------------------------------

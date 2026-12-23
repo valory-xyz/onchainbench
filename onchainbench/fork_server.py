@@ -7,7 +7,7 @@ here is what has to keep one implementation whatever answers them:
   routes (`/wallet`, `/safe-transaction`, `/sign-message`) and the agent-facing chain RPC (`/rpc`, public, like a
   real one). A subclass says what a tool call does (`call`), what the listing is (`tool_specs`) and what `/rpc`
   answers (`rpc_endpoint`). Connect's OpenAI-compatible model path (`GET /v1/models`, `POST /v1/chat/completions`)
-  is answered by `models` and `chat_completion`, every answer of it with the server's `x-connect-boot-id`.
+  and its other `/v1/` paths are answered by `v1`, every answer of them with the server's `x-connect-boot-id`.
 - `Diffs`: the asset diff of a mined transaction on the fork, read from its receipt, its trace and the safe's
   balances either side, which the ledger's `tx` entries carry for the checkers.
 - The three outcomes every transport turns a call into: an answer, a refusal (`ToolError`) or a lost response
@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-import select
+import selectors
 import socket
 import threading
 import time
@@ -79,8 +79,13 @@ def send_unknown_words(tx_hash: str, held: bool) -> str:
 
 # Connect's OpenAI-compatible model path: which process answered, on every answer of these paths
 BOOT_ID_HEADER = "x-connect-boot-id"
-V1_MODELS, V1_COMPLETIONS = "/v1/models", "/v1/chat/completions"
+V1_PREFIX, V1_MODELS, V1_COMPLETIONS = "/v1/", "/v1/models", "/v1/chat/completions"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
+RETRY_HEADER = "x-should-retry"  # on an answer about a mech payment: whether a resend under the same key is safe
+INVALID_REQUEST, POSSIBLY_CHARGED = "invalid_request_error", "connect_possibly_charged"
+# what the model path answers when it could not answer at all; a completion may have been paid for by then
+V1_FAILED = "the request failed inside Connect (the cause is in Connect's log)"
+V1_FAILED_PAID = f"{V1_FAILED}; it may have been paid for: do not resend it"
 HOLD_POLL_S = 0.25  # how often a held answer looks whether its client hung up
 
 
@@ -173,14 +178,17 @@ class Server:
                 """Hold a call's answer for `srv.hold_seconds()`, then answer `text`; None (and no answer at all) if
                 the client hung up first: its harness killed the command that made the call."""
                 end = time.monotonic() + srv.hold_seconds()
-                while (left := end - time.monotonic()) > 0:
-                    readable, _, _ = select.select([self.connection], [], [], min(left, HOLD_POLL_S))
-                    if readable and not self._peek():
-                        srv.hold_ended("client_gone")
-                        self.gone = self.close_connection = True
-                        return None
-                    if readable:  # bytes of a request it pipelined: still connected, look again shortly
-                        time.sleep(min(left, HOLD_POLL_S))
+                # a selector, not select.select: a busy run's sockets can have descriptors past select's 1024
+                with selectors.DefaultSelector() as watch:
+                    watch.register(self.connection, selectors.EVENT_READ)
+                    while (left := end - time.monotonic()) > 0:
+                        readable = watch.select(min(left, HOLD_POLL_S))
+                        if readable and not self._peek():
+                            srv.hold_ended("client_gone")
+                            self.gone = self.close_connection = True
+                            return None
+                        if readable:  # bytes of a request it pipelined: still connected, look again shortly
+                            time.sleep(min(left, HOLD_POLL_S))
                 srv.hold_ended("answered")
                 return text
 
@@ -190,14 +198,30 @@ class Server:
                 except OSError:  # a reset: gone as well
                     return b""
 
+            def _v1(self, method: str, raw: bytes = b""):
+                """Connect's model path, any `/v1/` path: answered by `srv.v1`, always with the boot id. A failure
+                to answer is an error answer, never a dropped connection; a POST's says it may have been paid for,
+                since it may have failed after the mech was paid."""
+                if not self._auth(v1=True):
+                    return None
+                try:
+                    with srv.lock:
+                        code, out, headers = srv.v1(method, self.path, raw, self.headers.get(IDEMPOTENCY_HEADER))
+                except Exception as e:  # noqa: BLE001 - an error answer, never a drop
+                    srv.bad_input(f"v1 {method}", e)  # logged: a harness bug surfacing here shows in the ledger
+                    if method == "POST":
+                        code, headers = 424, {RETRY_HEADER: "false"}
+                        out = openai_error(POSSIBLY_CHARGED, "connect-failed", V1_FAILED_PAID)
+                    else:
+                        code, headers, out = 500, {}, openai_error("api_error", "connect-failed", V1_FAILED)
+                return self._send(code, out, {**headers, BOOT_ID_HEADER: srv.boot_id})
+
             def do_GET(self):
                 path = urlsplit(self.path).path.rstrip("/")
-                if not self._auth(v1=path == V1_MODELS):
+                if path.startswith(V1_PREFIX):
+                    return self._v1("GET")
+                if not self._auth():
                     return
-                if path == V1_MODELS:
-                    with srv.lock:
-                        out = srv.models()
-                    return self._send(200, out, {BOOT_ID_HEADER: srv.boot_id})
                 if path == "/mcp":  # an MCP client's event stream: none here, and a 404 reads as an expired session
                     return self._send(405, {"detail": "method not allowed"}, {"Allow": "POST"})
                 if path == "/wallet":
@@ -218,12 +242,8 @@ class Server:
                 except OSError:  # the client hung up before its request arrived: no one to answer
                     self.close_connection = True
                     return None
-                if path == V1_COMPLETIONS:  # the request's bytes as they came: Connect reads them itself
-                    if not self._auth(v1=True):
-                        return None
-                    with srv.lock:
-                        code, out, headers = srv.chat_completion(raw, self.headers.get(IDEMPOTENCY_HEADER))
-                    return self._send(code, out, {**headers, BOOT_ID_HEADER: srv.boot_id})
+                if path.startswith(V1_PREFIX):  # the request's bytes as they came: Connect reads them itself
+                    return self._v1("POST", raw)
                 if bad is not None:
                     if path in ("/rpc", "/mcp"):
                         err = {"code": -32700, "message": f"parse error: {type(bad).__name__}"}
@@ -250,7 +270,7 @@ class Server:
                     if held is not None:  # outside the lock: the agent's other calls go on meanwhile
                         if (held := self._held(held)) is None:
                             return None
-                        code, out = 400, {"detail": held}
+                        code, out = 400, {"detail": held}  # Connect's REST status for a signer error, SendUnknown's
                 except Timeoutish:
                     code, out = 504, {"detail": LOST_RESPONSE}
                 except ToolError as e:
@@ -340,14 +360,16 @@ class Server:
     def rest_wallet(self) -> dict:
         return {"chains": {}}
 
-    def models(self) -> dict:
-        """`GET /v1/models`: the chat models served (none here)."""
-        return {"object": "list", "data": []}
-
-    def chat_completion(self, raw: bytes, key: str | None) -> tuple[int, dict | bytes, dict]:
-        """`POST /v1/chat/completions`, the request's bytes and its Idempotency-Key: (status, body, headers), a body
-        in bytes with its `Content-Type` among the headers. No model is served here."""
-        return 404, openai_error("invalid_request_error", "model_not_found", "no model is served here", "model"), {}
+    def v1(self, method: str, path: str, raw: bytes, key: str | None) -> tuple[int, dict | bytes, dict]:
+        """Connect's model path: one request to a `/v1/` path (its query included), its bytes and its
+        Idempotency-Key, answered as (status, body, headers), a body in bytes with its `Content-Type` among the
+        headers. No model is served here: the listing is empty and a completion names no model it could serve."""
+        route = urlsplit(path).path.rstrip("/")
+        if (method, route) == ("GET", V1_MODELS):
+            return 200, {"object": "list", "data": []}, {}
+        if (method, route) == ("POST", V1_COMPLETIONS):
+            return 404, openai_error(INVALID_REQUEST, "model_not_found", "no model is served here", "model"), {}
+        return 404, openai_error(INVALID_REQUEST, "not-found", "not found"), {}
 
     def held_answer(self, tool, a, out) -> str | None:
         """Whether a call that went through is answered late (`hold_seconds`), and with what text; None: at once."""

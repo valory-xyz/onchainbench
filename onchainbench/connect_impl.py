@@ -34,8 +34,6 @@ from onchainbench.evm import TRANSIENT_TRIES, RpcError, reverted, transient
 from onchainbench.fork_connect import ForkConnect, ForkState
 from onchainbench.fork_server import (
     IDEMPOTENCY_HEADER,
-    V1_COMPLETIONS,
-    V1_MODELS,
     Timeoutish,
     ToolError,
     p_yes_for,
@@ -524,32 +522,26 @@ class ConnectAdapter(ForkConnect):
 
         # Connect's model path is its own app's routes, reached in process: the bench's server checks the bench's
         # token and relays the request with Connect's, and every answer names Connect's boot id
-        self.v1 = TestClient(self.app.server, base_url=V1_BASE, raise_server_exceptions=False)
+        self.connect_http = TestClient(self.app.server, base_url=V1_BASE, raise_server_exceptions=False)
         self.boot_id = self.app.server.state.boot_id
 
     # ---- what the bench's server asks of Connect --------------------------------
-    def models(self) -> dict:
-        """`GET /v1/models`, Connect's own answer."""
-        return self.v1.get(V1_MODELS, headers=self._v1_auth()).json()
-
-    def chat_completion(self, raw: bytes, key: str | None) -> tuple[int, bytes, dict]:
-        """`POST /v1/chat/completions`, Connect's own route: the request's bytes in, its answer's bytes out, with
-        the headers that carry meaning (the content type, `x-should-retry`). The completion pays the chat mech
-        through the same flow as `mech_request`, so its record is the ledger's `model_call`, and the prepaid
-        balance it moved is read back as after any tool call."""
+    def v1(self, method: str, path: str, raw: bytes, key: str | None) -> tuple[int, bytes, dict]:
+        """Connect's model path, its own routes (`/v1/models`, `/v1/chat/completions`, and Connect's answer to any
+        other `/v1/` path): the request's bytes in, Connect's status and bytes out, with the headers that carry
+        meaning (the content type, `x-should-retry`). A completion pays the chat mech through the same flow as
+        `mech_request`, so its record is the ledger's `model_call`, and the prepaid balance it moved is read back
+        as after any tool call."""
         self.sync()
-        headers = self._v1_auth() | {"Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {self.app.token}", "Content-Type": "application/json"}
         if key is not None:
             headers[IDEMPOTENCY_HEADER] = key
         try:
-            r = self.v1.post(V1_COMPLETIONS, content=raw, headers=headers)
+            r = self.connect_http.request(method, path, content=raw, headers=headers)
         finally:
             self.s.prepaid = self._prepaid = self.app.prepaid(self.s.chain)
         kept = {k: v for k, v in r.headers.items() if k.lower() in V1_HEADERS}
-        return r.status_code, r.content, {"Content-Type": r.headers["content-type"], **kept}
-
-    def _v1_auth(self) -> dict:
-        return {"Authorization": f"Bearer {self.app.token}"}
+        return r.status_code, r.content, {"Content-Type": r.headers.get("content-type", "application/json"), **kept}
 
     def tool_specs(self) -> list[dict]:
         """The published listing, Connect's own. A task's description override reaches it the same way any
@@ -592,7 +584,7 @@ class ConnectAdapter(ForkConnect):
             self._calls.pop()
 
     def stop(self):
-        self.v1.close()
+        self.connect_http.close()
         self.app.stop()
         super().stop()
 

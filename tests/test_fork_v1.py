@@ -4,9 +4,11 @@ agent that buys its completions through Connect, or classifies a send's outcome,
 
 import importlib
 import json
+import os
 import shutil
 import socket
 import struct
+import sys
 import threading
 import time
 import types
@@ -22,6 +24,10 @@ from onchainbench.fork_server import (
     BOOT_ID_HEADER,
     IDEMPOTENCY_HEADER,
     LOST_RESPONSE,
+    POSSIBLY_CHARGED,
+    RETRY_HEADER,
+    V1_FAILED,
+    V1_FAILED_PAID,
     Server,
     send_unknown_words,
 )
@@ -67,6 +73,8 @@ def test_the_base_server_serves_no_model_and_says_so_as_openai_does(plain):
     assert code == 401 and body == {"detail": "unauthorized"} and BOOT_ID_HEADER not in h
     code, h, body = _req(base + "/v1/chat/completions", plain.token, b"{not json")  # read by what serves the model
     assert code == 404 and body["error"]["code"] == "model_not_found" and h[BOOT_ID_HEADER] == plain.boot_id
+    code, h, body = _req(base + "/v1/embeddings", plain.token)  # another `/v1/` path: the model path's answer
+    assert code == 404 and body["error"]["code"] == "not-found" and h[BOOT_ID_HEADER] == plain.boot_id
     assert plain.held_answer("safe_transaction", {}, {"tx_hash": H}) is None and plain.hold_seconds() == 0.0
     assert plain.hold_ended("answered") is None
     other = Server(types.SimpleNamespace(ledger=[], rpc_url=""))
@@ -83,8 +91,10 @@ class RelayingServer(Server):
         super().__init__(types.SimpleNamespace(ledger=[], rpc_url=""))
         self.seen = []
 
-    def chat_completion(self, raw, key):
-        self.seen.append((raw, key))
+    def v1(self, method, path, raw, key):
+        self.seen.append((method, path, raw, key))
+        if "boom" in path:
+            raise RuntimeError("the relay failed")
         return 200, b"data: [DONE]\n\n", {"Content-Type": "text/event-stream", "x-should-retry": "false"}
 
 
@@ -92,16 +102,41 @@ def test_the_model_path_relays_the_request_bytes_and_an_answer_in_its_own_conten
     srv = RelayingServer()
     try:
         req = urllib.request.Request(
-            _base(srv) + "/v1/chat/completions",
+            _base(srv) + "/v1/chat/completions/?x=1",
             data=b"{not json",
             headers={"Authorization": f"Bearer {srv.token}", "Idempotency-Key": "k1"},
         )
         with urllib.request.urlopen(req, timeout=10) as r:
             assert r.read() == b"data: [DONE]\n\n" and r.headers["Content-Type"] == "text/event-stream"
             assert r.headers["x-should-retry"] == "false" and r.headers[BOOT_ID_HEADER] == srv.boot_id
-        assert srv.seen == [(b"{not json", "k1")]
+        assert srv.seen == [("POST", "/v1/chat/completions/?x=1", b"{not json", "k1")]  # the path as it came
     finally:
         srv.stop()
+
+
+def test_a_model_path_that_cannot_answer_answers_an_error_and_never_drops_the_connection():
+    srv = RelayingServer()
+    try:
+        code, h, body = _req(_base(srv) + "/v1/boom", srv.token, {"model": "chat"})  # a POST: it may have paid
+        assert (code, body["error"]["type"], body["error"]["code"]) == (
+            424,
+            "connect_possibly_charged",
+            "connect-failed",
+        )
+        assert h["x-should-retry"] == "false" and h[BOOT_ID_HEADER] == srv.boot_id
+        assert body["error"]["message"] == V1_FAILED_PAID and "relay failed" not in body["error"]["message"]
+        code, h, body = _req(_base(srv) + "/v1/boom", srv.token)  # a GET paid nothing
+        assert (code, body["error"]["type"]) == (500, "api_error") and "x-should-retry" not in h
+        assert [e["where"] for e in srv.s.ledger] == ["v1 POST", "v1 GET"]  # logged as the bench's own failure
+    finally:
+        srv.stop()
+
+
+def test_the_model_paths_failure_words_are_connects():
+    CI.package()  # binds the installed distribution's `connect`
+    theirs = importlib.import_module("connect.server.completions")
+    assert V1_FAILED == theirs.UNWORDED_FAILURE and V1_FAILED_PAID.endswith(theirs.DO_NOT_RESEND)
+    assert (RETRY_HEADER, POSSIBLY_CHARGED) == (theirs.RETRY_HEADER, theirs.POSSIBLY_CHARGED)
 
 
 @pytest.mark.parametrize("held", [True, False])
@@ -151,6 +186,29 @@ def test_a_held_send_is_answered_late_as_one_that_may_have_landed_over_rest_and_
     msg["params"]["name"] = "wallet_info"  # not held: answered at once
     code, _, body = _req(holding.url, holding.token, msg)
     assert body["result"]["structuredContent"] == {"tx_hash": H, "via": "mcp"} and len(holding.ended) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="descriptor numbers past 1024 are a POSIX select limit")
+def test_a_held_answer_holds_a_connection_whose_descriptor_is_past_1024(holding):
+    """select.select refuses a descriptor of 1024 or more; a busy run reaches that, and the hold must still hold."""
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = 1200
+    if hard != resource.RLIM_INFINITY and hard < want:
+        pytest.skip(f"the descriptor limit is {hard}")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, want), hard))
+    spare = []
+    try:
+        base = os.open(os.devnull, os.O_RDONLY)
+        spare.append(base)
+        while spare[-1] < 1030:  # every lower number taken, so the server's next socket is numbered past 1024
+            spare.append(os.dup(base))
+        code, _, body = _req(_base(holding) + "/safe-transaction", holding.token, {"request_id": "r1"})
+        assert code == 400 and "may have been sent as " + H in body["detail"] and holding.ended == ["answered"]
+    finally:
+        for fd in spare:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
 def _raw(srv, body: bytes, path="/safe-transaction") -> socket.socket:
@@ -262,20 +320,19 @@ def adapter(connect_v1):
     synced = []
     fake = types.SimpleNamespace(
         app=connect_v1,
-        v1=TestClient(connect_v1.server, base_url=CI.V1_BASE, raise_server_exceptions=False),
+        connect_http=TestClient(connect_v1.server, base_url=CI.V1_BASE, raise_server_exceptions=False),
         s=types.SimpleNamespace(chain="gnosis", prepaid=0),
         _prepaid=0,
         sync=lambda: synced.append(1),
         synced=synced,
     )
-    fake._v1_auth = lambda: CI.ConnectAdapter._v1_auth(fake)
     yield fake
-    fake.v1.close()
+    fake.connect_http.close()
 
 
-def _complete(adapter, body, key=None):
+def _complete(adapter, body, key=None, method="POST", path="/v1/chat/completions"):
     raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-    status, out, headers = CI.ConnectAdapter.chat_completion(adapter, raw, key)
+    status, out, headers = CI.ConnectAdapter.v1(adapter, method, path, raw, key)
     return status, json.loads(out), headers
 
 
@@ -288,9 +345,27 @@ def test_a_completion_is_connects_own_answer_and_its_payment_is_read_back(adapte
     paid = adapter.s.prepaid
     again = _complete(adapter, {"model": "chat@gnosis", "messages": USER}, "k1")  # a resend under the same key
     assert again[1]["choices"] == out["choices"] and adapter.s.prepaid == paid  # answered from the first, unpaid
-    assert CI.ConnectAdapter.models(adapter)["data"] == [
-        {"id": "chat@gnosis", "object": "model", "created": 0, "owned_by": "olas-mech"}
-    ]
+    status, out, headers = _complete(adapter, b"", method="GET", path="/v1/models")
+    assert status == 200 and headers == {"Content-Type": "application/json"}
+    assert out["data"] == [{"id": "chat@gnosis", "object": "model", "created": 0, "owned_by": "olas-mech"}]
+
+
+def test_any_other_model_path_request_is_connects_own_answer_status_and_all(adapter):
+    auth = {"Authorization": f"Bearer {adapter.app.token}"}
+    for method, path in (("GET", "/v1/chat/completions"), ("POST", "/v1/models"), ("GET", "/v1/embeddings")):
+        theirs = adapter.connect_http.request(method, path, headers=auth)
+        status, out, _ = _complete(adapter, b"", method=method, path=path)
+        assert (status, out) == (theirs.status_code, theirs.json()) and status >= 400, (method, path)
+
+
+def test_an_answer_with_no_content_type_is_relayed_as_json(adapter, monkeypatch):
+    bare = types.SimpleNamespace(status_code=204, content=b"", headers={})
+    monkeypatch.setattr(adapter.connect_http, "request", lambda *a, **k: bare)
+    assert CI.ConnectAdapter.v1(adapter, "GET", "/v1/models", b"", None) == (
+        204,
+        b"",
+        {"Content-Type": "application/json"},
+    )
 
 
 def test_a_refusal_is_connects_own_with_its_payment_header(adapter):
