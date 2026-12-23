@@ -387,7 +387,6 @@ def _response(content, tool_calls=None, cost=None):
 def test_the_mech_variant_backs_the_chat_mech_in_the_bench(tmp_path, cli, monkeypatch):
     import litellm
 
-    from onchainbench.fork_connect import LLM_MECH
     from onchainbench.fork_server import ToolError
 
     seen = []
@@ -415,7 +414,8 @@ def test_the_mech_variant_backs_the_chat_mech_in_the_bench(tmp_path, cli, monkey
     assert s.backend_errors == ["RuntimeError: upstream 503"]
     r = s.send("go")  # the earlier failure was cleared at the turn's start: this model error is the agent's cap
     argv = cli.calls()[0]["argv"]
-    assert argv[argv.index("--model") + 1] == f"connect:chat@{LLM_MECH}" and "--model-price" not in argv
+    assert argv[argv.index("--model") + 1] == "connect:chat@gnosis" and "--model-price" not in argv
+    assert argv[argv.index("--model-budget") + 1] == "inf"  # no finite budget: Connect answers no cost here
     assert cli.calls()[0]["key"] is None  # no model key: the bench's process calls the model
     assert r == "[model] mech model call failed" and getattr(r, "kind", F.OK) == F.OK
     s.backend_errors.append("RuntimeError: upstream 503")  # a backend failure in the turn: the provider's, infra

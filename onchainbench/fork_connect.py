@@ -5,7 +5,7 @@ holds is what has to keep one implementation whatever answers them:
 
 - the HTTP and MCP server every arm wires to unchanged (`fork_server.Server`): `.mcp.json` (MCP over streamable
   HTTP with a bearer token), `/wallet`, `/safe-transaction`, `/sign-message`, and Connect's model path
-  (`/v1/models`, `/v1/chat/completions`: `fork_completions`);
+  (`/v1/models`, `/v1/chat/completions`), which Connect's own routes answer (`connect_impl.ConnectAdapter`);
 - `/rpc`, the agent-facing chain RPC: an allowlist of read and simulate methods. Anvil's cheat methods are refused
   and logged;
 - the trial's state (`ForkState`) and its ledger, which checkers read with the workspace and the fork itself;
@@ -25,7 +25,6 @@ from dataclasses import dataclass, field
 from eth_account import Account
 
 from onchainbench.evm import ZERO, Fork, RpcError, SendOutcomeUnknown, deficit_calls, surplus_calls
-from onchainbench.fork_completions import Completions
 from onchainbench.fork_server import Diffs, Server, send_unknown_words
 from onchainbench.fork_util import ABI_DIR, EIP1967_IMPL, _abi_type, load_abi  # noqa: F401 - re-exported (abis.py, omen.py)
 from onchainbench.forks import ForkChain, Token, exec_calldata
@@ -172,7 +171,6 @@ class ForkConnect(Diffs, Server):
             state.mechs = default_mechs(state)
         super().__init__(state, token)
         self.s: ForkState
-        self.completions = Completions(self, LLM_MECH)  # Connect's model path, through the chat mech
         self.rpc = state.fork.rpc
         self.reset_watch()
         self.begin_window()
@@ -244,13 +242,7 @@ class ForkConnect(Diffs, Server):
             }
         }
 
-    # ---- Connect's model path, and a held answer ----------------------------------
-    def models(self) -> dict:
-        return self.completions.models()
-
-    def chat_completion(self, body, key):
-        return self.completions.answer(body, key)
-
+    # ---- a held answer --------------------------------------------------------------
     def held_answer(self, tool, a, out):
         """The first call a task's `hold_answer` accepts for `tool` that sent a transaction: answered after
         `hold_s` as a broadcast that may have landed, naming its hash (one-shot, recorded in `held`)."""

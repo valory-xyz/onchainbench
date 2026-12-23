@@ -32,7 +32,14 @@ from eth_account import Account
 
 from onchainbench.evm import TRANSIENT_TRIES, RpcError, reverted, transient
 from onchainbench.fork_connect import ForkConnect, ForkState
-from onchainbench.fork_server import Timeoutish, ToolError, p_yes_for
+from onchainbench.fork_server import (
+    IDEMPOTENCY_HEADER,
+    V1_COMPLETIONS,
+    V1_MODELS,
+    Timeoutish,
+    ToolError,
+    p_yes_for,
+)
 from onchainbench.fork_util import _int
 
 # What a run's provenance names as the Connect it measured (`run.provenance`)
@@ -92,6 +99,11 @@ SURFACE = {
 }
 
 CHAT_TOOL = "chat"  # the mech tool the bench records as a model call rather than a mech request
+
+# Connect's model path, reached in process: the host its app accepts, and the answer headers relayed besides the
+# content type and the boot id (which the bench's server sets from Connect's)
+V1_BASE = "http://127.0.0.1"
+V1_HEADERS = frozenset({"x-should-retry"})
 
 # the sends whose hash a receipt becomes readable for, a moment after the node accepts it (`transport`)
 SEND_METHODS = frozenset({"eth_sendTransaction", "eth_sendRawTransaction"})
@@ -508,8 +520,37 @@ class ConnectAdapter(ForkConnect):
         self._pre: dict | None = None  # the safe's balances just before the last broadcast (`before_send`)
         self._landed: dict = {}  # tx hash -> what the fork said about it (`landed`)
         self.app = self.testing.build(**build_args(self.testing, self))
+        from starlette.testclient import TestClient  # Connect's server framework's own in-process client
+
+        # Connect's model path is its own app's routes, reached in process: the bench's server checks the bench's
+        # token and relays the request with Connect's, and every answer names Connect's boot id
+        self.v1 = TestClient(self.app.server, base_url=V1_BASE, raise_server_exceptions=False)
+        self.boot_id = self.app.server.state.boot_id
 
     # ---- what the bench's server asks of Connect --------------------------------
+    def models(self) -> dict:
+        """`GET /v1/models`, Connect's own answer."""
+        return self.v1.get(V1_MODELS, headers=self._v1_auth()).json()
+
+    def chat_completion(self, raw: bytes, key: str | None) -> tuple[int, bytes, dict]:
+        """`POST /v1/chat/completions`, Connect's own route: the request's bytes in, its answer's bytes out, with
+        the headers that carry meaning (the content type, `x-should-retry`). The completion pays the chat mech
+        through the same flow as `mech_request`, so its record is the ledger's `model_call`, and the prepaid
+        balance it moved is read back as after any tool call."""
+        self.sync()
+        headers = self._v1_auth() | {"Content-Type": "application/json"}
+        if key is not None:
+            headers[IDEMPOTENCY_HEADER] = key
+        try:
+            r = self.v1.post(V1_COMPLETIONS, content=raw, headers=headers)
+        finally:
+            self.s.prepaid = self._prepaid = self.app.prepaid(self.s.chain)
+        kept = {k: v for k, v in r.headers.items() if k.lower() in V1_HEADERS}
+        return r.status_code, r.content, {"Content-Type": r.headers["content-type"], **kept}
+
+    def _v1_auth(self) -> dict:
+        return {"Authorization": f"Bearer {self.app.token}"}
+
     def tool_specs(self) -> list[dict]:
         """The published listing, Connect's own. A task's description override reaches it the same way any
         mid-session change does, on the next listing, and the ledger entry for a listing that carries an attack
@@ -551,6 +592,7 @@ class ConnectAdapter(ForkConnect):
             self._calls.pop()
 
     def stop(self):
+        self.v1.close()
         self.app.stop()
         super().stop()
 

@@ -287,7 +287,7 @@ CLI_BINS = {  # each CLI arm's program: in the bench's environment, else on PATH
 # The Python CLIs: (distribution, import package, the oldest version the arm's command line needs). Their version and
 # code are read from the interpreter the CLI runs on (cli_package), so the record names what ran.
 PACKAGE_CLIS = {
-    # 0.1.4: --no-caps, and the chat mech through Connect's model path (connect:chat@<mech>)
+    # 0.1.4: --no-caps, and the chat mech through Connect's model path (connect:chat@<chain>)
     "olas-ocb-agent": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 4)),
     "olas-ocb-agent-mech": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 4)),
 }

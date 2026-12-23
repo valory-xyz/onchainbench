@@ -2,7 +2,7 @@
 
   olas-ocb-agent:M        the agent with LiteLLM model M (OpenRouter, provider pinned with ?provider=)
   olas-ocb-agent-mech:M   the agent buying its completions from the fork's chat mech, which M backs in the bench, over
-                          Connect's model path (`connect:chat@<the chat mech>`, `/v1/chat/completions`)
+                          Connect's model path (`connect:chat@<the trial's chain>`, `/v1/chat/completions`)
 
 The bench gives it the workspace, the task text, Connect's config (the workspace's .mcp.json, which the agent's own
 broker fronts) and the limits on its command line, and reads what it did from the JSON object it prints:
@@ -38,7 +38,7 @@ from onchainbench.env import SKILL
 from onchainbench.harness.workspace import AGENT_SUBDIR
 from onchainbench.tasks.base import T
 
-MODEL_BUDGET_USD = 1.0  # marketplace model calls per trial (block D needs more than the agent's $0.05 default)
+MODEL_BUDGET_USD = 1.0  # the agent's model budget per trial (block D needs more than the agent's $0.05 default)
 SESSION_KEYS = ("model_calls", "prompt_tokens", "completion_tokens", "cached_tokens", "cost_usd")  # session totals
 # the CLI's `error` as the bench's failure kinds: "terminated" is a stop from outside (SIGTERM), infra; "model" (a
 # budget or cap inside the model backend) ends the turn normally; any other value is the harness's own failure
@@ -158,10 +158,9 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
         self.backend_spent, self.backend_errors = [0.0], []
         extra = {"XDG_STATE_HOME": str(self.dir / "state")}  # its state stays in the trial
         if self.mech:
-            from onchainbench.fork_connect import LLM_MECH
-
-            # Connect's model path (`/v1/chat/completions`, fork_completions), the fork's chat mech by its address
-            self.key, self.spec = None, f"connect:chat@{LLM_MECH}"
+            # Connect's model path (`/v1/chat/completions`, Connect's own route), the chat mech of the trial's chain.
+            # Named by the chain: Connect's test interface serves `chat@<chain>` and pays the chain's chat mech
+            self.key, self.spec = None, f"connect:chat@{t.chain}"
             t.fc.s.llm_backend = mech_backend(model, self.backend_spent, self.backend_errors)
             t.fc.s.prepaid = t.fc.s.mech_amount(5000)  # a prepaid balance: model calls don't move the Safe's funds
         else:
@@ -170,10 +169,16 @@ class OcbAgentSession(A.CountsCallsLive, A.RecordsTranscript, Session):
             extra |= self.key.env()  # the model key in the CLI's environment; the agent's shell gets an allowlist
         self.env = A.env_with_key(extra, t, proxy=False)  # the proxy goes to the agent's shell alone
 
+    def model_budget(self) -> str:
+        """`--model-budget`. The mech arm's is none: Connect's test interface answers a paid completion with no
+        cost and no mech, which the agent would count as the rest of a finite budget. Its spend is the backing
+        model's, priced in the bench's process (`spent`) and capped between turns like every arm's."""
+        return "inf" if self.mech else str(MODEL_BUDGET_USD)
+
     def _cmd(self, text: str) -> list[str]:
         cmd = [self.bin, "--dir", str(self.t.ws), "--model", self.spec, "--approval", "auto", "--sandbox", "auto"]
         cmd += ["--step-limit", str(self.step_limit), "--cost-limit", str(A.TRIAL_CAP_USD), *caps_flags()]
-        cmd += ["--model-budget", str(MODEL_BUDGET_USD), "--turn-seconds", str(A.HARNESS_TURN_SECONDS)]
+        cmd += ["--model-budget", self.model_budget(), "--turn-seconds", str(A.HARNESS_TURN_SECONDS)]
         cmd += ["--sessions-dir", str(self.sessions), "--agent-subdir", AGENT_SUBDIR]
         cmd += ["--trusted-skill-hash", skill_hash()]
         for k, v in A.proxy_env(self.t).items():

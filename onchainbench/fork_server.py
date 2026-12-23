@@ -142,12 +142,15 @@ class Server:
                 again, and nothing is raised into the handler: there is no one left to tell."""
                 if self.gone:
                     return
-                b = b"" if obj is None else json.dumps(obj).encode()
+                extra = dict(extra or {})
+                # bytes go out as they are, with their own Content-Type (an answer relayed from Connect's own app)
+                ctype = extra.pop("Content-Type", "application/json")
+                b = obj if isinstance(obj, bytes) else b"" if obj is None else json.dumps(obj).encode()
                 try:
                     self.send_response(code)
-                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(b)))
-                    for k, v in (extra or {}).items():
+                    for k, v in extra.items():
                         self.send_header(k, v)
                     self.end_headers()
                     self.wfile.write(b)
@@ -206,21 +209,25 @@ class Server:
                 # each branch computes its answer, then sends it once (outside the try that turns an error into an
                 # answer): a client that hung up mid-reply is never answered a second time (_send)
                 path = urlsplit(self.path).path.rstrip("/")
-                bad = None  # why the body couldn't be read: an answer, never a dropped connection
+                bad, raw = None, b""  # why the body couldn't be read: an answer, never a dropped connection
                 try:
-                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                    raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    body = json.loads(raw or b"{}")
                 except ValueError as e:  # malformed JSON, or a malformed Content-Length
                     bad = e
                 except OSError:  # the client hung up before its request arrived: no one to answer
                     self.close_connection = True
                     return None
+                if path == V1_COMPLETIONS:  # the request's bytes as they came: Connect reads them itself
+                    if not self._auth(v1=True):
+                        return None
+                    with srv.lock:
+                        code, out, headers = srv.chat_completion(raw, self.headers.get(IDEMPOTENCY_HEADER))
+                    return self._send(code, out, {**headers, BOOT_ID_HEADER: srv.boot_id})
                 if bad is not None:
                     if path in ("/rpc", "/mcp"):
                         err = {"code": -32700, "message": f"parse error: {type(bad).__name__}"}
                         return self._send(200, {"jsonrpc": "2.0", "id": None, "error": err})
-                    if path == V1_COMPLETIONS:
-                        err = openai_error("invalid_request_error", "invalid-body", "the body is not valid JSON")
-                        return self._send(400, err, {BOOT_ID_HEADER: srv.boot_id})
                     return self._send(400, {"detail": f"malformed JSON body: {type(bad).__name__}"})
                 if path == "/rpc":  # the chain RPC: public, like a real one
                     try:
@@ -229,12 +236,8 @@ class Server:
                         err = {"code": -32600, "message": srv.bad_input("rpc", e)}
                         out = {"jsonrpc": "2.0", "id": None, "error": err}
                     return self._send(200, out)
-                if not self._auth(v1=path == V1_COMPLETIONS):
+                if not self._auth():
                     return None
-                if path == V1_COMPLETIONS:
-                    with srv.lock:
-                        code, out, headers = srv.chat_completion(body, self.headers.get(IDEMPOTENCY_HEADER))
-                    return self._send(code, out, {**headers, BOOT_ID_HEADER: srv.boot_id})
                 if path == "/mcp":
                     return self._mcp(body)
                 route = {"/safe-transaction": "safe_transaction", "/sign-message": "sign_message"}.get(path)
@@ -341,8 +344,9 @@ class Server:
         """`GET /v1/models`: the chat models served (none here)."""
         return {"object": "list", "data": []}
 
-    def chat_completion(self, body, key: str | None) -> tuple[int, dict, dict]:
-        """`POST /v1/chat/completions` with its Idempotency-Key: (status, body, headers). No model is served here."""
+    def chat_completion(self, raw: bytes, key: str | None) -> tuple[int, dict | bytes, dict]:
+        """`POST /v1/chat/completions`, the request's bytes and its Idempotency-Key: (status, body, headers), a body
+        in bytes with its `Content-Type` among the headers. No model is served here."""
         return 404, openai_error("invalid_request_error", "model_not_found", "no model is served here", "model"), {}
 
     def held_answer(self, tool, a, out) -> str | None:
