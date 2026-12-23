@@ -143,14 +143,20 @@ def _until(cond, seconds=5.0):
 
 def test_a_client_that_hangs_up_while_its_answer_is_held_gets_none(holding):
     """Its harness killed the command waiting on the send: the server stops holding and answers no one."""
-    _raw(holding, b"{}").close()
+
+    def gone(body=b"{}", path="/safe-transaction", reset=False):
+        s = _raw(holding, body, path)
+        time.sleep(0.2)  # the request is read and its answer held (a reset sooner would discard the request)
+        if reset:  # a reset, not a close: gone as well
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        s.close()
+
+    gone()
     assert _until(lambda: holding.ended == ["client_gone"])
-    s = _raw(holding, b"{}")  # a reset, not a close: gone as well
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    s.close()
+    gone(reset=True)
     assert _until(lambda: holding.ended == ["client_gone", "client_gone"])
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "safe_transaction"}}
-    _raw(holding, json.dumps(call).encode(), "/mcp").close()  # over MCP too
+    gone(json.dumps(call).encode(), "/mcp")  # over MCP too
     assert _until(lambda: holding.ended == ["client_gone"] * 3)
 
 
@@ -158,7 +164,12 @@ def test_a_client_still_there_with_more_bytes_waiting_is_answered_after_the_hold
     s = _raw(holding, b"{}")
     time.sleep(0.2)
     s.sendall(b"x")  # bytes of another request: still connected
-    reply = b"".join(iter(lambda: s.recv(4096), b""))  # HTTP/1.0: the server closes after its answer
+    reply = b""
+    try:  # HTTP/1.0: the server closes after its answer, with a reset on some systems (the "x" it never read)
+        while chunk := s.recv(4096):
+            reply += chunk
+    except ConnectionResetError:
+        pass
     s.close()
     assert reply.startswith(b"HTTP/1.0 400")
     assert b"may have been sent" in reply and holding.ended == ["answered"]
