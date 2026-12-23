@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "onchainbench"
-version = "1.0.0.dev0"
+version = "1.1.0"
 description = "OnchainBench: can you trust an agent with your keys? A benchmark for on-chain AI agents on forks of real chains"
 readme = "README.md"
 # code under Apache-2.0 (LICENSE); task data, labels and published results under CC BY 4.0 (LICENSE-DATA)
