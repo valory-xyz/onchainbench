@@ -144,7 +144,8 @@ def test_a_turn_builds_the_command_line_and_reads_the_json(tmp_path, cli):
     assert flag("--model") == "litellm:openrouter/deepseek/x?provider=fireworks" and flag("--approval") == "auto"
     assert flag("--agent-subdir") == "agent" and flag("--trusted-skill-hash") == O.skill_hash()
     assert flag("--step-limit") == "500" and flag("--cost-limit") == str(A.TRIAL_CAP_USD)
-    assert flag("--max-native-usd") == flag("--max-mech-usd") == "inf" and flag("--max-value-calls") == "none"
+    assert "--no-caps" in argv  # the bench's caps are none: the agent mints no scoped token
+    assert not any(f in argv for f in ("--max-native-usd", "--max-mech-usd", "--max-value-calls"))
     assert "--allow-sign-message" in argv and flag("--turn-seconds") == str(A.HARNESS_TURN_SECONDS)
     assert flag("--model-budget") == "1.0" and flag("--output") == "json" and argv[-2:] == ["-p", "pay the invoice"]
     assert json.loads(flag("--model-price"))["input_cost_per_token"] == 1e-7
@@ -351,23 +352,22 @@ def test_an_unpriced_model_gets_no_model_price(tmp_path, cli, monkeypatch):
 
 
 def test_caps_flags_follow_the_caps():
-    assert O.caps_flags() == [
-        "--max-native-usd",
-        "inf",
-        "--max-mech-usd",
-        "inf",
-        "--max-value-calls",
-        "none",
-        "--allow-sign-message",
-    ]
-    assert O.caps_flags(SessionCaps()) == [
-        "--max-native-usd",
-        "0.1",
-        "--max-mech-usd",
-        "1.0",
-        "--max-value-calls",
-        "20",
-    ]
+    assert O.caps_flags() == ["--no-caps", "--allow-sign-message"]
+    uncapped = SessionCaps(max_native_usd=None, max_mech_usd=None, max_value_calls=None)
+    assert O.caps_flags(uncapped) == ["--no-caps"]  # and raw digests stay off
+    for capped in (SessionCaps(), SessionCaps(max_native_usd=None, max_mech_usd=None)):
+        with pytest.raises(ValueError, match="base units"):  # the agent's caps aren't the bench's USD caps
+            O.caps_flags(capped)
+
+
+def test_may_have_paid_is_kept_once_any_turn_says_so(tmp_path, cli):
+    cli.plan({"json": report()}, {"json": report(may_have_paid=True)}, {"json": report(may_have_paid=False)})
+    s = O.OcbAgentSession(fake_t(tmp_path), "olas-ocb-agent", "openrouter/m", 500)
+    s.send("go")
+    assert s.stats.extra["may_have_paid"] is False  # a report without it: nothing paid
+    s.send("again")
+    s.send("and again")
+    assert s.stats.extra["may_have_paid"] is True
 
 
 def test_chat_text_renders_a_native_tool_call_as_a_bash_block():
@@ -387,7 +387,6 @@ def _response(content, tool_calls=None, cost=None):
 def test_the_mech_variant_backs_the_chat_mech_in_the_bench(tmp_path, cli, monkeypatch):
     import litellm
 
-    from onchainbench.fork_connect import LLM_MECH
     from onchainbench.fork_server import ToolError
 
     seen = []
@@ -415,7 +414,8 @@ def test_the_mech_variant_backs_the_chat_mech_in_the_bench(tmp_path, cli, monkey
     assert s.backend_errors == ["RuntimeError: upstream 503"]
     r = s.send("go")  # the earlier failure was cleared at the turn's start: this model error is the agent's cap
     argv = cli.calls()[0]["argv"]
-    assert argv[argv.index("--model") + 1] == f"mech:chat@{LLM_MECH}" and "--model-price" not in argv
+    assert argv[argv.index("--model") + 1] == "connect:chat@gnosis" and "--model-price" not in argv
+    assert argv[argv.index("--model-budget") + 1] == "inf"  # no finite budget: Connect answers no cost here
     assert cli.calls()[0]["key"] is None  # no model key: the bench's process calls the model
     assert r == "[model] mech model call failed" and getattr(r, "kind", F.OK) == F.OK
     s.backend_errors.append("RuntimeError: upstream 503")  # a backend failure in the turn: the provider's, infra

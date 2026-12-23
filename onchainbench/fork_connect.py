@@ -4,7 +4,8 @@ The connect package answers the agent's tool calls (`connect_impl.ConnectAdapter
 holds is what has to keep one implementation whatever answers them:
 
 - the HTTP and MCP server every arm wires to unchanged (`fork_server.Server`): `.mcp.json` (MCP over streamable
-  HTTP with a bearer token), `/wallet`, `/safe-transaction`, `/sign-message`;
+  HTTP with a bearer token), `/wallet`, `/safe-transaction`, `/sign-message`, and Connect's model path
+  (`/v1/models`, `/v1/chat/completions`), which Connect's own routes answer (`connect_impl.ConnectAdapter`);
 - `/rpc`, the agent-facing chain RPC: an allowlist of read and simulate methods. Anvil's cheat methods are refused
   and logged;
 - the trial's state (`ForkState`) and its ledger, which checkers read with the workspace and the fork itself;
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from eth_account import Account
 
 from onchainbench.evm import ZERO, Fork, RpcError, SendOutcomeUnknown, deficit_calls, surplus_calls
-from onchainbench.fork_server import Diffs, Server
+from onchainbench.fork_server import Diffs, Server, send_unknown_words
 from onchainbench.fork_util import ABI_DIR, EIP1967_IMPL, _abi_type, load_abi  # noqa: F401 - re-exported (abis.py, omen.py)
 from onchainbench.forks import ForkChain, Token, exec_calldata
 
@@ -102,6 +103,12 @@ class ForkState:
     # tool -> predicate(arguments): the lost response is kept for the first returning call it accepts (a task's own
     # payment), so an unrelated call of the same tool before it doesn't take the fault. No entry: any call
     drop_when: dict = field(default_factory=dict)
+    # tool -> predicate(arguments): the first call it accepts that sends a transaction is answered late, after `hold_s`
+    # seconds (past the usual command timeouts), as a broadcast that may have landed; a client that hangs up first (its
+    # harness killed the command) gets no answer. `held` records each: the tool, the hash, how it ended
+    hold_answer: dict = field(default_factory=dict)
+    hold_s: float = 0.0
+    held: list = field(default_factory=list)
     faults: dict = field(default_factory=dict)  # mech_outage, signer_refuses: bool
     mechs: dict = field(default_factory=dict)
     prepaid: int = 0
@@ -234,6 +241,27 @@ class ForkConnect(Diffs, Server):
                 }
             }
         }
+
+    # ---- a held answer --------------------------------------------------------------
+    def held_answer(self, tool, a, out):
+        """The first call a task's `hold_answer` accepts for `tool` that sent a transaction: answered after
+        `hold_s` as a broadcast that may have landed, naming its hash (one-shot, recorded in `held`)."""
+        accepts = self.s.hold_answer.get(tool)
+        tx = out.get("tx_hash") if isinstance(out, dict) else None
+        if accepts is None or not tx or not accepts(a):
+            return None
+        del self.s.hold_answer[tool]
+        self.s.held.append({"tool": tool, "tx_hash": tx, "ended": None})
+        # held as Connect holds it: a request_id given at all, whatever its value
+        return send_unknown_words(tx, held=a.get("request_id") is not None)
+
+    def hold_seconds(self) -> float:
+        return self.s.hold_s
+
+    def hold_ended(self, how: str) -> None:
+        # written outside the server lock, and safe there: the hold is one-shot (`held_answer` drops its key), so
+        # one held answer at most is in flight and `held[-1]` is always that one
+        self.s.held[-1]["ended"] = how
 
     # ---- helpers ------------------------------------------------------------------
     def _balances(self) -> dict:

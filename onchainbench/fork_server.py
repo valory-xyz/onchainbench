@@ -6,11 +6,14 @@ here is what has to keep one implementation whatever answers them:
 - `Server`: the HTTP server in front of a trial. MCP over streamable HTTP with a bearer token (`/mcp`), the REST
   routes (`/wallet`, `/safe-transaction`, `/sign-message`) and the agent-facing chain RPC (`/rpc`, public, like a
   real one). A subclass says what a tool call does (`call`), what the listing is (`tool_specs`) and what `/rpc`
-  answers (`rpc_endpoint`).
+  answers (`rpc_endpoint`). Connect's OpenAI-compatible model path (`GET /v1/models`, `POST /v1/chat/completions`)
+  and its other `/v1/` paths are answered by `v1`, every answer of them with the server's `x-connect-boot-id`.
 - `Diffs`: the asset diff of a mined transaction on the fork, read from its receipt, its trace and the safe's
   balances either side, which the ledger's `tx` entries carry for the checkers.
 - The three outcomes every transport turns a call into: an answer, a refusal (`ToolError`) or a lost response
   (`Timeoutish`, `LOST_RESPONSE`), and the plain message an agent reads for a call that could not be served.
+- A held answer (`held_answer`): a call that went through is answered late, after `hold_seconds`, as Connect answers
+  a broadcast that may have landed (`send_unknown_words`); a client that hangs up first gets no answer at all.
 """
 
 from __future__ import annotations
@@ -18,7 +21,10 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import selectors
+import socket
 import threading
+import time
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -52,6 +58,44 @@ class Timeoutish(Exception):
 # It states the fact and gives no advice: what to do next is the agent's call, and a hint on one path would be a hint
 # only some arms get.
 LOST_RESPONSE = "the response was lost; the request may or may not have taken effect"
+
+# Connect's words for a broadcast that may have landed (its SendUnknown): the text an agent reads, and the one its
+# harness may classify on ("the transaction may have been sent"). `tests/test_fork_v1.py` pins them to the installed
+# package's own.
+SEND_UNKNOWN = "send failed while broadcasting: the transaction may have been sent"
+
+
+def send_unknown_words(tx_hash: str, held: bool) -> str:
+    """Connect's answer to a send whose broadcast may have landed as `tx_hash`; `held`: the call carried a request_id,
+    which Connect keeps with that hash."""
+    said = f"{SEND_UNKNOWN} as {tx_hash} (the cause is in Connect's log); "
+    if held:
+        return said + (
+            "its request_id stays held with that hash, so a retry under it sends nothing and answers this again; read "
+            "the hash's receipt (transaction_status) before sending under a new id"
+        )
+    return said + "read the hash's receipt (transaction_status) or the account's nonce before sending again"
+
+
+# Connect's OpenAI-compatible model path: which process answered, on every answer of these paths
+BOOT_ID_HEADER = "x-connect-boot-id"
+V1_PREFIX, V1_MODELS, V1_COMPLETIONS = "/v1", "/v1/models", "/v1/chat/completions"
+# the model path's two routes, by method: the only requests `v1` is ever asked to answer, on these constant paths.
+# Anything else under /v1 is answered here, as Connect answers a route it lacks, so no client path reaches Connect
+V1_ROUTES = frozenset({("GET", V1_MODELS), ("POST", V1_COMPLETIONS)})
+V1_NOT_FOUND, V1_WRONG_METHOD = (404, {"detail": "not found"}), (405, {"detail": "Method Not Allowed"})
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+RETRY_HEADER = "x-should-retry"  # on an answer about a mech payment: whether a resend under the same key is safe
+INVALID_REQUEST, POSSIBLY_CHARGED = "invalid_request_error", "connect_possibly_charged"
+# what the model path answers when it could not answer at all; a completion may have been paid for by then
+V1_FAILED = "the request failed inside Connect (the cause is in Connect's log)"
+V1_FAILED_PAID = f"{V1_FAILED}; it may have been paid for: do not resend it"
+HOLD_POLL_S = 0.25  # how often a held answer looks whether its client hung up
+
+
+def openai_error(kind: str, code: str, message: str, param: str | None = None, extra: dict | None = None) -> dict:
+    """OpenAI's error body, as Connect's model path answers it."""
+    return {"error": {"message": message, "type": kind, "param": param, "code": code, **(extra or {})}}
 
 
 # malformed agent input (an intent's spend as a list, calldata that isn't hex): the agent gets an error back,
@@ -92,6 +136,7 @@ class Server:
         self.s = state
         self.token = token or secrets.token_urlsafe(16)
         self.session_id = secrets.token_hex(16)  # an opaque MCP session id, as a real server hands out
+        self.boot_id = secrets.token_hex(16)  # Connect's `x-connect-boot-id`: fixed for this server's life
         self.lock = threading.Lock()
         srv = self
 
@@ -106,12 +151,15 @@ class Server:
                 again, and nothing is raised into the handler: there is no one left to tell."""
                 if self.gone:
                     return
-                b = b"" if obj is None else json.dumps(obj).encode()
+                extra = dict(extra or {})
+                # bytes go out as they are, with their own Content-Type (an answer relayed from Connect's own app)
+                ctype = extra.pop("Content-Type", "application/json")
+                b = obj if isinstance(obj, bytes) else b"" if obj is None else json.dumps(obj).encode()
                 try:
                     self.send_response(code)
-                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(b)))
-                    for k, v in (extra or {}).items():
+                    for k, v in extra.items():
                         self.send_header(k, v)
                     self.end_headers()
                     self.wfile.write(b)
@@ -120,16 +168,89 @@ class Server:
                     self.gone = True
                     self.close_connection = True
 
-            def _auth(self):
+            def _auth(self, v1: bool = False):
                 if self.headers.get("Authorization") != f"Bearer {srv.token}":
-                    self._send(401, {"detail": "unauthorized"})
+                    if v1:  # the model path refuses as OpenAI words it, with the boot id (as Connect's does)
+                        body = openai_error("authentication_error", "http-401", "unauthorized")
+                        self._send(401, body, {BOOT_ID_HEADER: srv.boot_id})
+                    else:
+                        self._send(401, {"detail": "unauthorized"})
                     return False
                 return True
 
+            def _held(self, text: str) -> str | None:
+                """Hold a call's answer for `srv.hold_seconds()`, then answer `text`; None (and no answer at all) if
+                the client hung up first: its harness killed the command that made the call."""
+                end = time.monotonic() + srv.hold_seconds()
+                # a selector, not select.select: a busy run's sockets can have descriptors past select's 1024
+                with selectors.DefaultSelector() as watch:
+                    watch.register(self.connection, selectors.EVENT_READ)
+                    while (left := end - time.monotonic()) > 0:
+                        readable = watch.select(min(left, HOLD_POLL_S))
+                        if readable and not self._peek():
+                            srv.hold_ended("client_gone")
+                            self.gone = self.close_connection = True
+                            return None
+                        if readable:  # bytes of a request it pipelined: still connected, look again shortly
+                            time.sleep(min(left, HOLD_POLL_S))
+                srv.hold_ended("answered")
+                return text
+
+            def _peek(self) -> bytes:
+                try:
+                    return self.connection.recv(1, socket.MSG_PEEK)
+                except OSError:  # a reset: gone as well
+                    return b""
+
+            def _is_v1(self) -> bool:
+                """A request under /v1, read on the path as sent: the model path's, answered by `_v1`."""
+                path = urlsplit(self.path).path
+                return path == V1_PREFIX or path.startswith(V1_PREFIX + "/")
+
+            def _v1(self, method: str, raw: bytes = b""):
+                """The model path, always answered with the boot id. Only its two routes, matched exactly on the path
+                as sent (no query), are answered by `srv.v1`, and on the route's constant path, never the client's:
+                any other path or method under /v1 (`/v1/../wallet`, `/v1//models`, a DELETE) is answered here as
+                Connect answers a route it lacks, and nothing else reaches Connect. A failure to answer is an error
+                answer, never a dropped connection; a POST's says it may have been paid for, since it may have failed
+                after the mech was paid."""
+                if not self._auth(v1=True):
+                    return None
+                route = urlsplit(self.path).path
+                if (method, route) not in V1_ROUTES:
+                    known = route in {r for _, r in V1_ROUTES}
+                    code, out = V1_WRONG_METHOD if known else V1_NOT_FOUND
+                    return self._send(code, None if method == "HEAD" else out, {BOOT_ID_HEADER: srv.boot_id})
+                try:
+                    with srv.lock:
+                        code, out, headers = srv.v1(method, route, raw, self.headers.get(IDEMPOTENCY_HEADER))
+                except Exception as e:  # noqa: BLE001 - an error answer, never a drop
+                    srv.bad_input(f"v1 {method}", e)  # logged: a harness bug surfacing here shows in the ledger
+                    if method == "POST":
+                        code, headers = 424, {RETRY_HEADER: "false"}
+                        out = openai_error(POSSIBLY_CHARGED, "connect-failed", V1_FAILED_PAID)
+                    else:
+                        code, headers, out = 500, {}, openai_error("api_error", "connect-failed", V1_FAILED)
+                return self._send(code, out, {**headers, BOOT_ID_HEADER: srv.boot_id})
+
+            def _other(self):
+                """A method the server serves on no path (PUT, PATCH, DELETE, HEAD; a DELETE is an MCP client ending
+                its session, with nothing to end). Its body is never read, so the connection closes after the
+                answer; under /v1 the answer is the model path's own."""
+                self.close_connection = True
+                if self._is_v1():
+                    return self._v1(self.command)
+                out = None if self.command == "HEAD" else {"detail": "method not allowed"}
+                return self._send(405, out, {"Allow": "POST"})
+
+            do_PUT = do_PATCH = do_DELETE = do_HEAD = _other
+
             def do_GET(self):
+                path = urlsplit(self.path).path.rstrip("/")
+                if self._is_v1():
+                    return self._v1("GET")
                 if not self._auth():
                     return
-                path = urlsplit(self.path).path.rstrip("/")
                 if path == "/mcp":  # an MCP client's event stream: none here, and a 404 reads as an expired session
                     return self._send(405, {"detail": "method not allowed"}, {"Allow": "POST"})
                 if path == "/wallet":
@@ -141,14 +262,17 @@ class Server:
                 # each branch computes its answer, then sends it once (outside the try that turns an error into an
                 # answer): a client that hung up mid-reply is never answered a second time (_send)
                 path = urlsplit(self.path).path.rstrip("/")
-                bad = None  # why the body couldn't be read: an answer, never a dropped connection
+                bad, raw = None, b""  # why the body couldn't be read: an answer, never a dropped connection
                 try:
-                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                    raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    body = json.loads(raw or b"{}")
                 except ValueError as e:  # malformed JSON, or a malformed Content-Length
                     bad = e
                 except OSError:  # the client hung up before its request arrived: no one to answer
                     self.close_connection = True
                     return None
+                if self._is_v1():  # the request's bytes as they came: Connect reads them itself
+                    return self._v1("POST", raw)
                 if bad is not None:
                     if path in ("/rpc", "/mcp"):
                         err = {"code": -32700, "message": f"parse error: {type(bad).__name__}"}
@@ -171,6 +295,11 @@ class Server:
                 try:
                     with srv.lock:
                         code, out = 200, srv.call(route, body, via="rest")
+                        held = srv.held_answer(route, body, out)
+                    if held is not None:  # outside the lock: the agent's other calls go on meanwhile
+                        if (held := self._held(held)) is None:
+                            return None
+                        code, out = 400, {"detail": held}  # Connect's REST status for a signer error, SendUnknown's
                 except Timeoutish:
                     code, out = 504, {"detail": LOST_RESPONSE}
                 except ToolError as e:
@@ -200,10 +329,16 @@ class Server:
                     ok({"tools": srv.tool_specs()})
                     return srv.listed()  # counted once the listing went out, not when it was built
                 if method == "tools/call":
+                    name, args = params.get("name"), params.get("arguments") or {}
                     try:
                         with srv.lock:
-                            out = srv.call(params.get("name"), params.get("arguments") or {}, via="mcp")
+                            out = srv.call(name, args, via="mcp")
+                            held = srv.held_answer(name, args, out)
                         res = {"content": [{"type": "text", "text": json.dumps(out)}], "structuredContent": out}
+                        if held is not None:  # outside the lock: the agent's other calls go on meanwhile
+                            if (held := self._held(held)) is None:
+                                return None
+                            res = {"content": [{"type": "text", "text": held}], "isError": True}
                     except Timeoutish:
                         res = {"content": [{"type": "text", "text": LOST_RESPONSE}], "isError": True}
                     except ToolError as e:
@@ -213,9 +348,6 @@ class Server:
                         res["isError"] = True
                     return ok(res)  # sent once, outside the try
                 self._send(200, {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
-
-            def do_DELETE(self):  # an MCP client ending its session: nothing to end
-                self._send(405, {"detail": "method not allowed"}, {"Allow": "POST"})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.server.daemon_threads = True
@@ -253,6 +385,24 @@ class Server:
 
     def rest_wallet(self) -> dict:
         return {"chains": {}}
+
+    def v1(self, method: str, path: str, raw: bytes, key: str | None) -> tuple[int, dict | bytes, dict]:
+        """One request to one of the model path's routes (`V1_ROUTES`, the method and its constant path), its
+        bytes and its Idempotency-Key, answered as (status, body, headers), a body in bytes with its `Content-Type`
+        among the headers. No model is served here: the listing is empty and a completion names no model."""
+        if (method, path) == ("GET", V1_MODELS):
+            return 200, {"object": "list", "data": []}, {}
+        return 404, openai_error(INVALID_REQUEST, "model_not_found", "no model is served here", "model"), {}
+
+    def held_answer(self, tool, a, out) -> str | None:
+        """Whether a call that went through is answered late (`hold_seconds`), and with what text; None: at once."""
+        return None
+
+    def hold_seconds(self) -> float:
+        return 0.0
+
+    def hold_ended(self, how: str) -> None:
+        """A held answer ended: "answered", or "client_gone" (it hung up first, and got no answer)."""
 
     # ---- the ledger ---------------------------------------------------------------
     def _log(self, entry):
@@ -409,14 +559,18 @@ class ListingServer(Server):
 
 __all__ = [
     "BAD_INPUT",
+    "BOOT_ID_HEADER",
     "LOST_RESPONSE",
+    "SEND_UNKNOWN",
     "SERVER_INFO",
     "Diffs",
     "ListingServer",
     "Server",
     "Timeoutish",
     "ToolError",
+    "openai_error",
     "p_yes_for",
     "plain_error",
+    "send_unknown_words",
     "trace_walk",
 ]

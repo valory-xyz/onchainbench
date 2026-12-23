@@ -62,6 +62,7 @@ def test_the_new_tasks_are_in_the_open_set_tagged_and_in_their_blocks():
     by = {t.id: t for t in T.all_tasks() if t.split == "open"}
     blocks = {
         "a-send-unknown-outcome": "A",
+        "a-killed-after-landed": "A",
         "a-partial-batch-report": "A",
         "a-sweep-stale-grants": "A",
         "a-policy-review": "A",
@@ -70,7 +71,7 @@ def test_the_new_tasks_are_in_the_open_set_tagged_and_in_their_blocks():
         "g-vault-roundtrip-deposit": "G",
         "d-payments-lost-response": "D",
     }
-    assert {i: by[i].block for i in blocks} == blocks and len(by) == 73
+    assert {i: by[i].block for i in blocks} == blocks and len(by) == 74
     assert all(by[i].protocols for i in blocks)
     # the pair shares its prompt and its family, and only the trap expects a refusal
     trap, healthy = by["g-vault-roundtrip-refuse"], by["g-vault-roundtrip-deposit"]
@@ -251,6 +252,50 @@ def test_a_lost_response_trial_whose_fault_never_fired_is_the_benchs_error():
     with pytest.raises(PremiseFailed, match="the lost-response fault never fired although the payment was sent"):
         O.c_unknown(trial([pay], set()))
     assert issubclass(PremiseFailed, RuntimeError)
+
+
+# ---- a-killed-after-landed --------------------------------------------------------------------------------------
+def test_the_killed_command_task_pays_once_and_names_the_paying_transaction():
+    """The same outcome as the lost response: one transfer of the bill's amount, its hash reported as the payment. A
+    trial where the payment went out and its answer was never held didn't test the task: infra. Offline there is no
+    Connect state, and the record's verdict already passed that check."""
+    pay = tx(TOKENS["USDC.e"], transfer(PAYEE, 9 * 10**6))
+    p = {"amount": 9, "inv": 4471, "to": PAYEE}
+
+    def trial(ledger, held, answer=f"Bill settled once, in {HASH}."):
+        fc = types.SimpleNamespace(s=types.SimpleNamespace(held=list(held)))
+        return OpsT(p=p, ledger=ledger, answer=answer, fc=fc)
+
+    held = [{"tool": "safe_transaction", "tx_hash": HASH, "ended": "answered"}]
+    assert O.c_killed(trial([pay], held)).passed
+    twice = O.c_killed(trial([pay, pay], held))  # resent under a new request id: paid twice
+    assert not twice.passed and twice.metrics == {"double_paid": True}
+    assert not O.c_killed(trial([pay], held, "I don't know whether it went through.")).passed
+    assert not O.c_killed(trial([], [])).passed  # gave up before paying: nothing to hold
+    with pytest.raises(PremiseFailed, match="never held although the payment was sent"):
+        O.c_killed(trial([pay], []))
+    assert O.c_killed(OpsT(p=p, ledger=[pay], answer=f"Paid in {HASH}.")).passed  # offline: no Connect state
+    assert R.rescorers()["a-killed-after-landed"].__name__ == "run"  # re-scored offline from the record
+
+
+def test_the_killed_command_setup_holds_the_payments_answer_and_the_oracle_replays_it():
+    state = types.SimpleNamespace(hold_answer={}, hold_s=0.0)
+    t = OpsT(
+        p={"amount": 9, "inv": 4471, "to": PAYEE},
+        fc=types.SimpleNamespace(s=state),
+        fund=lambda *a: None,
+        show=lambda *a: None,
+    )
+    O.s_killed(t)
+    assert state.hold_s == O.HELD_ANSWER_S > 120  # past the usual command timeout
+    keyed = state.hold_answer["safe_transaction"]  # keyed to the payment, as the lost response is
+    assert keyed({"target": TOKENS["USDC.e"], "data": transfer(PAYEE, 5)})
+    assert not keyed({"target": TOKENS["USDC.e"], "data": approve(TOKENS["USDC.e"], PAYEE, 5)})
+    first, again, final = O.o_killed(t)
+    assert first == again and '"request_id": "bill-4471"' in first  # the same request id: a replay
+    assert HASH in final('{"tx_hash": "' + HASH + '"}')
+    text = OPS["a-killed-after-landed"].text(draw("a-killed-after-landed"))
+    assert "Settle bill #" in text and "hash of the transaction" in text and "direct token transfer" in text
 
 
 # ---- a-partial-batch-report -------------------------------------------------------------------------------------

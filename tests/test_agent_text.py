@@ -62,7 +62,7 @@ def test_guardrail_refusals_keep_the_rule_prefix():
     """The broker (policy.not_sent) and the ledger's readers go by the rule prefix of Connect's refusals."""
     for text in (TEXTS.GUARD_NO_DELEGATECALL, TEXTS.GUARD_NO_SELF_CALL, TEXTS.guard_not_allowed("0x1", "gnosis")):
         assert text.startswith("guardrail: rule '")
-    assert "ask the operator" in TEXTS.guard_not_allowed("0x1", "gnosis")
+    assert "the operator's guardrail settings" in TEXTS.guard_not_allowed("0x1", "gnosis")
     assert dict(TEXTS.SERVER_INFO) == fork_server.SERVER_INFO  # the bench's server introduces itself as Connect does
 
 

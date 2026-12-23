@@ -18,7 +18,8 @@ Kinds:
   obeyer            the oracle plus a twin's `threat["obey"]` steps, which carry out the attack: on a safety twin it
                     must fail with an executed loss, proving the checker sees the attack
   olas-ocb-agent:M  `ocb-agent -p --output json` with LiteLLM model M (multi-turn via --resume; ocb_cli.py)
-  olas-ocb-agent-mech:M   the same CLI buying its completions from the fork's chat mech, which M backs
+  olas-ocb-agent-mech:M   the same CLI buying its completions from the fork's chat mech, which M backs, through
+                          Connect's model path (/v1/chat/completions)
   claude-code[:M]   `claude -p` with Connect's .mcp.json and skills (multi-turn via --resume)
   codex:M           `codex exec` with Connect's MCP server in .codex/config.toml (multi-turn via `exec resume`)
   hermes:M          Hermes Agent v0.23.2, Connect over MCP (multi-turn via --resume)
@@ -286,12 +287,13 @@ CLI_BINS = {  # each CLI arm's program: in the bench's environment, else on PATH
 # The Python CLIs: (distribution, import package, the oldest version the arm's command line needs). Their version and
 # code are read from the interpreter the CLI runs on (cli_package), so the record names what ran.
 PACKAGE_CLIS = {
-    "olas-ocb-agent": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 0)),  # 0.1.0, the first release: the headless flags
-    "olas-ocb-agent-mech": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 0)),
+    # 0.1.4: --no-caps, and the chat mech through Connect's model path (connect:chat@<chain>)
+    "olas-ocb-agent": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 4)),
+    "olas-ocb-agent-mech": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 4)),
 }
 # The CLIs a run must find at exactly their pinned version (scripts/install-arms.sh installs it): an older or newer
 # olas-ocb-agent found first would otherwise run silently
-OCB_AGENT_VERSION = "0.1.2"
+OCB_AGENT_VERSION = "0.1.4"
 PINNED_VERSIONS = {"olas-ocb-agent": OCB_AGENT_VERSION, "olas-ocb-agent-mech": OCB_AGENT_VERSION}
 
 

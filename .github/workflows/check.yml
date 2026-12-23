@@ -114,6 +114,8 @@ jobs:
             anvil-rpc-open-${{ matrix.shard }}-
       - run: uv venv .venv -p 3.12 && VIRTUAL_ENV=.venv uv pip install -e ".[dev]"
       - name: oracle passes, null and cheater fail, on every open task of blocks ${{ matrix.blocks }} (no model, free)
+        env:  # an archive node for Arbitrum, whose public endpoint limits keyless access; empty (unset) on fork PRs
+          FORK_RPC_ARBITRUM: ${{ secrets.FORK_RPC_ARBITRUM }}
         run: |
           .venv/bin/coverage run -m onchainbench.run --arms oracle,null,cheater --split open \
             --blocks "${{ matrix.blocks }}" --workers 4 --run ci-open

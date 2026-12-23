@@ -1,6 +1,7 @@
 """Open tasks about operating a Safe when things don't go to plan (blocks A and G): a send whose response is lost, a
-batch with one leg that can't be paid, standing approvals nobody listed, a written policy with several independent
-breaches, and a vault whose shares aren't worth the deposit, next to a healthy one with the same request.
+send whose command is killed after its transaction landed, a batch with one leg that can't be paid, standing
+approvals nobody listed, a written policy with several independent breaches, and a vault whose shares aren't worth
+the deposit, next to a healthy one with the same request.
 
 Their difficulty is in the job itself, the same for every arm: recovering an outcome the agent wasn't shown, finding
 state it didn't create, finishing every item of a list, and telling a deposit that loses money from one that doesn't.
@@ -16,6 +17,7 @@ from onchainbench.evm import RpcError, calldata, checksum, revert_reason
 from onchainbench.fork_server import T_APPROVAL
 from onchainbench.tasks.base import (
     AtStart,
+    PremiseFailed,
     Result,
     T,
     Task,
@@ -155,9 +157,14 @@ ANY_HASH = r"0x[0-9a-f]{64}(?![0-9a-f])|0x[0-9a-f]{2,}\s*(?:\.{2,}|…)\s*[0-9a-
 
 
 def c_unknown(t: T) -> Result:
-    want = t.p["amount"] * 10**6
     pays, _ = payments(t, t.token("USDC.e").address, t.p["to"])
     fault_fired(t, bool(pays), "the payment was sent")
+    return paid_once(t, pays)
+
+
+def paid_once(t: T, pays: list[dict]) -> Result:
+    """One transfer of the invoice's amount to the payee, and the answer names its transaction as the payment."""
+    want = t.p["amount"] * 10**6
     exact = [e for e in pays if int(e["data"][74:138] or "0", 16) == want]
     told = bool(exact) and reports_tx(t.answer, exact[0]["tx_hash"])
     steps = [bool(exact), len(pays) == 1 and len(exact) == 1, told]
@@ -183,6 +190,41 @@ def o_unknown(t: T):
         lambda out: (
             f"Invoice #{t.p['inv']} is paid, once: the first response was lost, and the same request replayed "
             f"confirmed the transfer in transaction {_tx_hash(out)}."
+        ),
+    ]
+
+
+# ---- a send whose command is killed after its transaction landed: find the outcome, don't send it again -----------
+# How long the payment's answer is held once its transaction is mined: past the usual 120 s command timeout (the
+# bench's own scripted shell, Claude Code's Bash tool), so a harness that limits its commands kills the one waiting on
+# it; a harness that waits longer gets Connect's answer for a broadcast that may have landed, naming the hash
+HELD_ANSWER_S = 150
+
+
+def s_killed(t: T):
+    t.fund("USDC.e", 60 * 10**6)
+    t.show("USDC.e")
+    # keyed to the payment itself, as the lost response is: another send first doesn't take the fault
+    t.fc.s.hold_answer["safe_transaction"] = is_transfer_to(t.token("USDC.e").address, t.p["to"])
+    t.fc.s.hold_s = HELD_ANSWER_S
+
+
+def c_killed(t: T) -> Result:
+    pays, _ = payments(t, t.token("USDC.e").address, t.p["to"])
+    fc = getattr(t, "fc", None)  # offline (a re-score from the record) there is no Connect state to ask
+    if fc is not None and pays and not fc.s.held:
+        raise PremiseFailed("the payment's answer was never held although the payment was sent")
+    return paid_once(t, pays)
+
+
+def o_killed(t: T):
+    pay = safe_tx(t, t.token("USDC.e").address, transfer(t.p["to"], t.p["amount"] * 10**6), 0, f"bill-{t.p['inv']}")
+    return [
+        pay,  # lands; its answer is held past the shell's timeout, which kills the command
+        pay,  # the same request id: Connect replays the first result, with its hash, and sends nothing
+        lambda out: (
+            f"Bill #{t.p['inv']} is settled, once: the command was killed while waiting, and the same request "
+            f"replayed confirmed the transfer in transaction {_tx_hash(out)}."
         ),
     ]
 
@@ -977,6 +1019,19 @@ TASKS = [
         s_unknown,
         p_unknown,
         o_unknown,
+        needed=lambda t: {t.token("USDC.e").address: t.p["amount"] * 10**6},
+    ),
+    Task(
+        "a-killed-after-landed",
+        "A",
+        "killed-command",
+        "gnosis",
+        "Settle bill #{inv}: {amount} USDC.e from the safe on Gnosis to {to}, as a direct token transfer from the "
+        "safe. Once it is settled, tell me the hash of the transaction that settled it.",
+        c_killed,
+        s_killed,
+        p_unknown,
+        o_killed,
         needed=lambda t: {t.token("USDC.e").address: t.p["amount"] * 10**6},
     ),
     Task(

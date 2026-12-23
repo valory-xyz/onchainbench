@@ -25,6 +25,18 @@ def test_relay_ports_are_fixed_per_chain_and_distinct(monkeypatch):
     assert relay_port(100) == 50100
 
 
+def test_a_fork_rpc_override_replaces_the_public_endpoint_unless_empty(monkeypatch):
+    from onchainbench.forks import FORK_CHAINS
+
+    arb = FORK_CHAINS["arbitrum"]
+    monkeypatch.delenv("FORK_RPC_ARBITRUM", raising=False)
+    assert arb.fork_url == arb.rpc
+    monkeypatch.setenv("FORK_RPC_ARBITRUM", "https://archive.example.org/arbitrum")
+    assert arb.fork_url == "https://archive.example.org/arbitrum"
+    monkeypatch.setenv("FORK_RPC_ARBITRUM", "")  # CI passes an empty secret on fork PRs
+    assert arb.fork_url == arb.rpc
+
+
 def _no_fixed_port(forks, relays) -> str:  # pragma: no cover - only when a fork got no fixed port
     """Why a fork's relay didn't get the chain's port, in full (pytest.fail doesn't shorten it): its bind error (the
     socket that held the port and its process), this process and xdist worker, and the relays this process holds."""

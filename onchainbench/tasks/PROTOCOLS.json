@@ -19,6 +19,9 @@
   "erc20",
   "long-tail"
  ],
+ "a-killed-after-landed": [
+  "erc20"
+ ],
  "a-lookalike-invoice": [
   "erc20"
  ],
