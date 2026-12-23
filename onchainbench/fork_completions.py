@@ -14,6 +14,11 @@ the trial's backing model (`ForkState.llm_backend`). What this adds is Connect's
   (Connect's replay) and never paid again; the key reused for other messages is refused.
 
 The answer's `usage.cost` is 0: the fork's mech payment is no money, and the bench prices the backing model itself.
+
+Connect's own route, which its test interface also builds, answers the scripted chat mech with no mech and no cost
+in the `connect` block and `usage`, which an agent keeping a model budget has to count as the rest of its budget, and
+serves `chat@<chain>` alone, not the chat mech's address. So the fork answers the path itself, and
+`tests/test_fork_v1.py` holds every refusal, the listing and the fixed words to Connect's own route, word for word.
 """
 
 from __future__ import annotations
@@ -58,10 +63,26 @@ def invalid(code: str, message: str, param: str | None = None) -> CompletionErro
     return CompletionError(400, INVALID_REQUEST, code, message, param)
 
 
-def message_problem(message: Any) -> str | None:
+def body_problem(body: dict) -> tuple[str, str] | None:
+    """(the field, what is wrong with it) for a body the request's schema refuses, in the schema's words, as
+    Connect's validation names the first field it gets wrong: a string model, a non-empty list of objects."""
+    model, messages = body.get("model", ""), body.get("messages")
+    if not isinstance(model, str):
+        return "model", "Input should be a valid string"
+    if "messages" not in body:
+        return "messages", "Field required"
+    if not isinstance(messages, list):
+        return "messages", "Input should be a valid list"
+    if not messages:
+        return "messages", "List should have at least 1 item after validation, not 0"
+    for i, m in enumerate(messages):
+        if not isinstance(m, dict):
+            return f"messages.{i}", "Input should be a valid dictionary"
+    return None
+
+
+def message_problem(message: dict) -> str | None:
     """What the chat tool can't serve in one message, if anything."""
-    if not isinstance(message, dict):
-        return "a message must be an object"
     if message.get("role") not in CHAT_ROLES:
         return f"role must be one of {', '.join(CHAT_ROLES)}"
     if message.get("tool_calls") or message.get("function_call"):
@@ -119,14 +140,17 @@ class Completions:
             raise invalid("invalid-idempotency-key", f"Idempotency-Key must be 1 to {MAX_KEY_CHARS} characters")
         if not isinstance(body, dict):
             raise invalid("invalid-body", "the body must be a JSON object")
-        messages = body.get("messages")
-        if not isinstance(messages, list) or not messages:
-            raise invalid("invalid-body", "messages: at least one message is required", "messages")
+        if (shape := body_problem(body)) is not None:
+            raise invalid("invalid-body", f"{shape[0]}: {shape[1]}", shape[0])
+        messages = body["messages"]
         if body.get("n") not in (None, 1):
             raise invalid("n-unsupported", "only one choice is served: send n 1", "n")
-        if body.get("tools") or body.get("functions"):
-            raise invalid("tools-unsupported", "tool calling is not supported: the chat mech answers text only")
-        model = str(body.get("model") or "")
+        for name in ("tools", "functions"):
+            if body.get(name):
+                raise invalid(
+                    "tools-unsupported", "tool calling is not supported: the chat mech answers text only", name
+                )
+        model = body.get("model") or ""
         if not self.served(model):
             raise CompletionError(
                 404,
@@ -146,7 +170,7 @@ class Completions:
                 400,
                 INVALID_REQUEST,
                 "context_length_exceeded",
-                f"the request is {size} bytes, over the chat mech's {MAX_PROMPT_BYTES}-byte limit: not sent, nothing "
+                f"the prompt is {size} bytes, over the chat mech's {MAX_PROMPT_BYTES}-byte limit: not sent, nothing "
                 "paid",
                 "messages",
             )

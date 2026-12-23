@@ -21,6 +21,7 @@ from onchainbench.env import ChainEnv
 from onchainbench.fork_connect import LLM_MECH, ForkConnect
 from onchainbench.fork_server import (
     BOOT_ID_HEADER,
+    IDEMPOTENCY_HEADER,
     LOST_RESPONSE,
     Server,
     Timeoutish,
@@ -258,7 +259,10 @@ REFUSED = {
     "n 2": ({"n": 2}, "k", "n-unsupported"),
     "tools": ({"tools": [{"type": "function"}]}, "k", "tools-unsupported"),
     "another model": ({"model": "chat@base"}, "k", "model_not_found"),
-    "a message not an object": ({"messages": ["hi"]}, "k", "invalid-message"),
+    "a message not an object": ({"messages": ["hi"]}, "k", "invalid-body"),
+    "no messages field": ({"messages": None}, "k", "invalid-body"),
+    "messages not a list": ({"messages": "hi"}, "k", "invalid-body"),
+    "a model not a string": ({"model": 3}, "k", "invalid-body"),
     "a tool role": ({"messages": [*USER, {"role": "tool", "content": "x"}]}, "k", "invalid-message"),
     "a tool call": ({"messages": [*USER, {"role": "assistant", "tool_calls": [{}]}]}, "k", "invalid-message"),
     "an image part": ({"messages": [{"role": "user", "content": [{"type": "image_url"}]}]}, "k", "invalid-message"),
@@ -274,6 +278,95 @@ def test_a_request_the_chat_mech_cant_serve_is_refused_before_anything_is_paid(k
     status, out, headers = _ask(fork, body, idem)
     assert 400 <= status < 500 and out["error"]["type"] == "invalid_request_error" and headers == {}
     assert out["error"]["code"] == (code or "invalid-message") and not fork.calls
+
+
+# ---- against Connect's own route, built in process through its test interface (no chain, nothing paid) ----------
+@pytest.fixture(scope="module")
+def connect_v1():
+    """Connect's own `/v1` routes over one chain no call dials, and a client for them; skipped without the package."""
+    try:
+        testing = CI.package()
+    except CI.ConnectNotWired as missing:
+        pytest.skip(f"needs the bench's `olas-connect` dependency ({missing})")
+    from starlette.testclient import TestClient
+
+    mech = types.SimpleNamespace(
+        tools=lambda chain, priority_mech=None: (
+            {"mechs": [{"address": LLM_MECH, "tools": ["chat"], "max_delivery_rate": 7}]}
+            if priority_mech is None
+            else {"max_delivery_rate": 7, "payment_token": "native", "default_max_payment": 70}
+        ),
+        request=lambda prompt, tool, mech=None: {"result": {"content": "hello"}},
+        result=lambda request_id: {},
+    )
+    app = testing.build([testing.chain("gnosis", "http://127.0.0.1:9", 100, "0x" + "11" * 20, "xDAI")], mech=mech)
+    client = TestClient(app.server, base_url="http://127.0.0.1", raise_server_exceptions=False)
+    yield app, client, {"Authorization": f"Bearer {app.token}"}
+    app.stop()
+
+
+def _connects(connect_v1, body, key=None):
+    """(status, body, the payment header) of Connect's own answer to one request."""
+    _, client, auth = connect_v1
+    r = client.post(
+        "/v1/chat/completions", headers=auth | ({IDEMPOTENCY_HEADER: key} if key is not None else {}), json=body
+    )
+    return r.status_code, r.json(), {k: v for k, v in r.headers.items() if k == FC.RETRY_HEADER}
+
+
+SAME_AS_CONNECT = {
+    **{name: {"model": "chat", "messages": USER} | body for name, (body, key, _) in REFUSED.items() if key == "k"},
+    "no messages key": {"model": "chat"},
+    "a model null": {"model": None, "messages": USER},
+    "not an object": [1, 2],
+}
+
+
+@pytest.mark.parametrize("name", list(SAME_AS_CONNECT))
+def test_a_refusal_is_connects_own_answer_word_for_word(connect_v1, name):
+    body = SAME_AS_CONNECT[name]
+    assert FC.Completions(FakeFork(_delivered()), LLM_MECH).answer(body, None) == _connects(connect_v1, body)
+
+
+@pytest.mark.parametrize("key", ["", "k" * 201])
+def test_a_bad_idempotency_key_is_refused_in_connects_words(connect_v1, key):
+    body = {"model": "chat", "messages": USER}
+    assert FC.Completions(FakeFork(_delivered()), LLM_MECH).answer(body, key) == _connects(connect_v1, body, key)
+
+
+def test_the_listing_the_auth_refusal_and_the_fixed_words_are_connects(connect_v1):
+    _, client, auth = connect_v1
+    assert client.get("/v1/models", headers=auth).json() == FC.Completions(FakeFork(), LLM_MECH).models()
+    r = client.get("/v1/models", headers={"Authorization": "Bearer wrong"})
+    plain = Server(types.SimpleNamespace(ledger=[], rpc_url=""))
+    try:
+        code, h, ours = _req(_base(plain) + "/v1/models", "wrong")
+    finally:
+        plain.stop()
+    assert (r.status_code, r.json()) == (code, ours) and BOOT_ID_HEADER in r.headers and BOOT_ID_HEADER in h
+    theirs = importlib.import_module("connect.server.completions")
+    for name in ("MODEL_PREFIX", "DEFAULT_MODEL", "OWNED_BY", "INVALID_REQUEST", "NOT_CHARGED", "CHARGED"):
+        assert getattr(FC, name) == getattr(theirs, name), name
+    for name in ("POSSIBLY_CHARGED", "RETRY_HEADER", "CHAT_ROLES", "DO_NOT_RESEND", "UNWORDED_FAILURE", "CHAT_TOOL"):
+        assert getattr(FC, name) == getattr(theirs, name), name
+    assert FC.MAX_KEY_CHARS == theirs.MAX_IDEMPOTENCY_KEY_CHARS
+    assert IDEMPOTENCY_HEADER.lower() == theirs.IDEMPOTENCY_HEADER
+    assert BOOT_ID_HEADER == importlib.import_module("connect.server.boot_id").BOOT_ID_HEADER
+    texts = importlib.import_module("connect.texts")
+    assert LOST_RESPONSE == texts.LOST_RESPONSE == CI.package().LOST_RESPONSE  # what the 504 says, on every transport
+
+
+def test_connects_test_interface_answers_a_paid_completion_with_no_mech_and_no_cost(connect_v1):
+    """Why the fork answers the model path itself: through the test interface, Connect's own route pays the scripted
+    chat mech but names no mech and no cost (the scripted report carries neither), and the agent counts a call with
+    no cost and no mech as the rest of its model budget. The fork answers the mech it paid and a cost of 0."""
+    app, _, _ = connect_v1
+    app.set_prepaid(1000)
+    status, out, _ = _connects(connect_v1, {"model": "chat", "messages": USER}, "paid-1")
+    assert status == 200 and out["choices"][0]["message"]["content"] == "hello" and out["connect"]["payment"] == 7
+    assert out["connect"]["mech"] is None and out["usage"] == {"cost": None} and app.prepaid("gnosis") == 993
+    status, out, _ = _connects(connect_v1, {"model": f"chat@{LLM_MECH}", "messages": USER})
+    assert (status, out["error"]["code"]) == (404, "model_not_found")  # it serves `chat@<chain>` alone
 
 
 def test_a_body_that_isnt_an_object_and_text_parts_are_read_as_connect_reads_them():
