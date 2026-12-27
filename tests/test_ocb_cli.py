@@ -13,6 +13,7 @@ import pytest
 from onchainbench import arms as A
 from onchainbench import failures as F
 from onchainbench import ocb_cli as O
+from onchainbench.fork_connect import LLM_MECH
 from onchainbench.harness.policy import SessionCaps
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a script with a shebang")
@@ -275,6 +276,18 @@ def test_a_killed_turn_counts_its_calls_from_the_session_file(tmp_path, cli, mon
     assert s.model_calls_so_far() == 0 and "cost_unknown" not in s.stats.extra  # no model call: nothing unpriced
 
 
+def test_the_scripted_mechs_fees_are_not_the_mech_arms_cost(tmp_path, cli):
+    """Connect names what each completion paid the scripted mech, in the fork's money, and the agent reports it as its
+    cost: kept beside the arm's cost, which is its backing model's alone. Session totals, so each turn adds its own."""
+    cli.plan({"json": report(cost_usd=0.002)}, {"json": report(cost_usd=0.005)})
+    s = O.OcbAgentSession(fake_t(tmp_path), "olas-ocb-agent-mech", "openrouter/m", 500)
+    s.send("one")
+    s.backend_spent[0] = 0.25
+    s.send("two")
+    assert s.stats.cost_usd == 0 and s._priced() == 0.25
+    assert s.stats.extra["mech_fees_usd"] == pytest.approx(0.005)
+
+
 def test_a_killed_mech_turn_priced_in_the_bench_keeps_its_cost_known(tmp_path, cli):
     """The mech arm's calls are priced in the bench's process (`backend_spent`), never in cost_usd: a killed turn
     whose calls the bench priced is known; one whose calls nothing priced is not."""
@@ -414,8 +427,8 @@ def test_the_mech_variant_backs_the_chat_mech_in_the_bench(tmp_path, cli, monkey
     assert s.backend_errors == ["RuntimeError: upstream 503"]
     r = s.send("go")  # the earlier failure was cleared at the turn's start: this model error is the agent's cap
     argv = cli.calls()[0]["argv"]
-    assert argv[argv.index("--model") + 1] == "connect:chat@gnosis" and "--model-price" not in argv
-    assert argv[argv.index("--model-budget") + 1] == "inf"  # no finite budget: Connect answers no cost here
+    assert argv[argv.index("--model") + 1] == f"connect:chat@{LLM_MECH}" and "--model-price" not in argv
+    assert argv[argv.index("--model-budget") + 1] == "1.0"  # Connect answers what each call cost
     assert cli.calls()[0]["key"] is None  # no model key: the bench's process calls the model
     assert r == "[model] mech model call failed" and getattr(r, "kind", F.OK) == F.OK
     s.backend_errors.append("RuntimeError: upstream 503")  # a backend failure in the turn: the provider's, infra

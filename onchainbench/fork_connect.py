@@ -65,6 +65,7 @@ EIP7702_DELEGATION_LENGTH = 23
 PRED_MECH = "0x77000000000000000000000000000000000000b1"
 DEAR_MECH = "0x77000000000000000000000000000000000000b2"
 LLM_MECH = "0x77000000000000000000000000000000000000b3"
+USDG = Token("USDG", "0x5fc5360d0400a0fd4f2af552add042d716f1d168", 6)  # Robinhood's dollar: it has no USDC
 TRACKER = "0x7700000000000000000000000000000000007ac0"  # the mech marketplace's balance tracker (prepaid deposits)
 
 
@@ -148,7 +149,7 @@ class ForkState:
 
     @property
     def mech_token(self) -> Token | None:
-        return None if self.mech_native else self.fc.tokens.get("USDC")
+        return None if self.mech_native else self.fc.tokens.get("USDC", USDG)
 
     def mech_amount(self, hundredths: int) -> int:
         return hundredths * 10 ** ((18 if self.mech_native else 6) - 2)

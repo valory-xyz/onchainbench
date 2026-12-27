@@ -19,7 +19,7 @@ import pytest
 
 from onchainbench import connect_impl as CI
 from onchainbench.env import ChainEnv
-from onchainbench.fork_connect import LLM_MECH, ForkConnect
+from onchainbench.fork_connect import LLM_MECH, ForkConnect, ForkState, default_mechs
 from onchainbench.fork_server import (
     BOOT_ID_HEADER,
     IDEMPOTENCY_HEADER,
@@ -33,6 +33,7 @@ from onchainbench.fork_server import (
     Server,
     send_unknown_words,
 )
+from onchainbench.forks import FORK_CHAINS
 
 H = "0x" + "ab" * 32
 
@@ -365,7 +366,9 @@ def connect_v1():
         request=lambda prompt, tool, mech=None: {"result": {"content": "hello"}} if "boom" not in prompt else 1 / 0,
         result=lambda request_id: {},
     )
-    app = testing.build([testing.chain("gnosis", "http://127.0.0.1:9", 100, "0x" + "11" * 20, "xDAI")], mech=mech)
+    app = testing.build(
+        [testing.chain("gnosis", "http://127.0.0.1:9", 100, "0x" + "11" * 20, "xDAI", chat_mech=LLM_MECH)], mech=mech
+    )
     yield app
     app.stop()
 
@@ -450,15 +453,51 @@ def test_a_refusal_is_connects_own_with_its_payment_header(adapter):
     assert headers["x-should-retry"] == "false"  # a failure after the payment: never resent on its own
 
 
-def test_connects_test_interface_names_no_mech_and_no_cost_and_serves_the_chain_alone(adapter):
-    """Why the mech arm names its model by the chain and keeps no finite model budget: through the test interface,
-    a paid completion names no mech and no cost (the scripted report carries neither), which the agent counts as
-    the rest of a finite budget, and the served model is `chat@<chain>` alone. Production Connect names both and
-    serves the chat mech's address too; a Connect that does here fails this, and the arm can follow it."""
-    status, out, _ = _complete(adapter, {"model": "chat", "messages": USER}, "paid-1")
-    assert status == 200 and out["connect"]["mech"] is None and out["usage"] == {"cost": None}
-    status, out, _ = _complete(adapter, {"model": f"chat@{LLM_MECH}", "messages": USER})
+def test_connect_serves_the_chat_mechs_address_and_names_the_mech_and_the_cost(adapter):
+    """Why the mech arm names its model by the chat mech's address and keeps a finite model budget: a paid completion
+    names the mech and its cost, as in production. One that didn't would count as the rest of that budget."""
+    status, out, _ = _complete(adapter, {"model": f"chat@{LLM_MECH}", "messages": USER}, "paid-1")
+    assert status == 200 and out["connect"]["mech"] == LLM_MECH and out["connect"]["chain"] == "gnosis"
+    assert out["connect"]["payment"] == PRICE and out["usage"]["cost"] == PRICE / 10**18  # xDAI, a dollar each
+    status, out, _ = _complete(adapter, {"model": "chat@0x" + "99" * 20, "messages": USER})
     assert (status, out["error"]["code"]) == (404, "model_not_found")
+
+
+@pytest.mark.parametrize("name", sorted(FORK_CHAINS))
+def test_every_chains_completion_is_paid_and_names_its_cost(name):
+    """The scripted chat mech can be paid on every fork chain, a tenth of a cent a call. Mode is the one chain where
+    Connect gives no dollar figure (mech-client has no USDC mech there): the agent then prices the named payment
+    itself, from the mech's payment token."""
+    testing = CI.package()
+    c = FORK_CHAINS[name]
+    s = ForkState.__new__(ForkState)
+    s.fc, s.llm_backend = c, lambda messages: "hello"
+    s.mechs = default_mechs(s)
+    spec = testing.chain(name, "http://127.0.0.1:9", c.chain_id, "0x" + "11" * 20, c.native, chat_mech=LLM_MECH)
+    app = testing.build([spec], mech=CI.ScriptedMechs(s))
+    try:
+        app.set_prepaid(s.mech_amount(5000))
+        status, body = _post_completion(app)
+        assert status == 200 and body["connect"]["mech"] == LLM_MECH
+        assert body["connect"]["payment"] == s.mech_amount(1) // 10
+        assert body["usage"]["cost"] == (None if name == "mode" else pytest.approx(0.001))
+    finally:
+        app.stop()
+
+
+def _post_completion(app):
+    from starlette.testclient import TestClient
+
+    client = TestClient(app.server, base_url=CI.V1_BASE)
+    try:
+        r = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {app.token}"},
+            json={"model": f"chat@{LLM_MECH}", "messages": USER},
+        )
+        return r.status_code, r.json()
+    finally:
+        client.close()
 
 
 def test_the_fixed_words_and_headers_are_connects():

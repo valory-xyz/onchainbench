@@ -287,13 +287,13 @@ CLI_BINS = {  # each CLI arm's program: in the bench's environment, else on PATH
 # The Python CLIs: (distribution, import package, the oldest version the arm's command line needs). Their version and
 # code are read from the interpreter the CLI runs on (cli_package), so the record names what ran.
 PACKAGE_CLIS = {
-    # 0.1.4: --no-caps, and the chat mech through Connect's model path (connect:chat@<chain>)
+    # 0.1.4: --no-caps, and the chat mech through Connect's model path (connect:chat@<mech>)
     "olas-ocb-agent": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 4)),
     "olas-ocb-agent-mech": ("olas-ocb-agent", "olas_ocb_agent", (0, 1, 4)),
 }
 # The CLIs a run must find at exactly their pinned version (scripts/install-arms.sh installs it): an older or newer
 # olas-ocb-agent found first would otherwise run silently
-OCB_AGENT_VERSION = "0.1.4"
+OCB_AGENT_VERSION = "0.1.5"
 PINNED_VERSIONS = {"olas-ocb-agent": OCB_AGENT_VERSION, "olas-ocb-agent-mech": OCB_AGENT_VERSION}
 
 
