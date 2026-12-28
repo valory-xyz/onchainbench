@@ -2459,7 +2459,7 @@ wheels = [
 
 [[package]]
 name = "olas-connect"
-version = "0.1.32"
+version = "0.1.33"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "eth-account" },
@@ -2471,9 +2471,9 @@ dependencies = [
     { name = "uvicorn" },
     { name = "web3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/32/311bc185b250c9a02555adadb98a604e3fda76cdd65222ea08ac81e0f026/olas_connect-0.1.32.tar.gz", hash = "sha256:64ff218e523b08df29bc28bbd1e1b3c8af9d7d4aa99ae4c2c1779a8333ad69a5", size = 776362, upload-time = "2026-12-23T15:11:29.071Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/48/ec/f54eba65248d2076d88d4ff722f29124c1fce5271c1212613aadf77c75ad/olas_connect-0.1.33.tar.gz", hash = "sha256:e1aa1ea921aa577db73911353c4f7bcde7c1b1f2dd321dd3e0723d7ecf4f6977", size = 792640, upload-time = "2026-12-28T06:22:41.072Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c9/69/1122a3f8eb64811d0e91eb1022943ded21886cc8b982360ec396ba6f4349/olas_connect-0.1.32-py3-none-any.whl", hash = "sha256:7de7d43fa0a9ef6c406dec4fc48b0ea53067a7627d9420f60a16c08239a9cda5", size = 816228, upload-time = "2026-12-23T15:11:27.697Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/1a/54d4c39e1b1d8894af715e047f6b313852db77b718811113ad8a9e6afefc/olas_connect-0.1.33-py3-none-any.whl", hash = "sha256:e0f1ee8355cbd9a1fada78c8e8caad42c69b214605793a1d5665cf0bb8ca4453", size = 832798, upload-time = "2026-12-28T06:22:39.979Z" },
 ]
 
 [[package]]
@@ -2542,7 +2542,7 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.18" },
     { name = "jsonschema", marker = "extra == 'publish'", specifier = ">=4.18" },
     { name = "litellm", specifier = ">=1.60" },
-    { name = "olas-connect", specifier = "==0.1.32" },
+    { name = "olas-connect", specifier = "==0.1.33" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<9" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6,<3.9" },
