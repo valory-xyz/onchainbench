@@ -19,7 +19,7 @@ import pytest
 
 from onchainbench import connect_impl as CI
 from onchainbench.env import ChainEnv
-from onchainbench.fork_connect import LLM_MECH, ForkConnect, ForkState, default_mechs
+from onchainbench.fork_connect import LLM_MECH, USDG, ForkConnect, ForkState, default_mechs
 from onchainbench.fork_server import (
     BOOT_ID_HEADER,
     IDEMPOTENCY_HEADER,
@@ -483,6 +483,22 @@ def test_every_chains_completion_is_paid_and_names_its_cost(name):
         assert body["usage"]["cost"] == (None if name == "mode" else pytest.approx(0.001))
     finally:
         app.stop()
+
+
+def test_only_robinhoods_mechs_are_paid_in_usdg():
+    """USDG's address is Robinhood's: a chain added without USDC fails, rather than get it."""
+
+    def paid_in(name, tokens):
+        s = ForkState.__new__(ForkState)
+        s.fc = types.SimpleNamespace(name=name, tokens=tokens)
+        return s.mech_token
+
+    usdc = FORK_CHAINS["base"].tokens["USDC"]
+    assert paid_in("gnosis", {}) is None
+    assert paid_in("base", {"USDC": usdc}) is usdc
+    assert paid_in("robinhood", {}) is USDG
+    with pytest.raises(KeyError):
+        paid_in("newchain", {})
 
 
 def _post_completion(app):

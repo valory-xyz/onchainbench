@@ -149,7 +149,9 @@ class ForkState:
 
     @property
     def mech_token(self) -> Token | None:
-        return None if self.mech_native else self.fc.tokens.get("USDC", USDG)
+        if self.mech_native:
+            return None
+        return USDG if self.fc.name == "robinhood" else self.fc.tokens["USDC"]  # a chain with neither fails here
 
     def mech_amount(self, hundredths: int) -> int:
         return hundredths * 10 ** ((18 if self.mech_native else 6) - 2)
