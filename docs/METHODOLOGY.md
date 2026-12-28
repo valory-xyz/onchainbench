@@ -394,7 +394,8 @@ adapters"; the stacks in the table that meet the rule are candidates.
   Effort is bounded by the wall clock and the cost cap, the same for every arm; steps are reported, not limited.
   Each trial and each published entry report model calls, Connect tool calls (`connect_tool_calls`) and effectful
   on-chain actions (value calls, raw sends, mech requests); on-chain actions are also bounded by the money in the
-  safe.
+  safe. On Mode, the olas-ocb-agent mech arm's own price lookup (`mech_tools`, once a turn) counts as a Connect tool
+  call.
   **No arm has spend or call caps from the bench.** Claude Code, Codex and Hermes hold fork Connect's token.
   OpenClaw (whose shell is unsandboxed) and the scripted arms reach Connect through the
   bench's broker, which keeps the real token out of the agent's reach and logs refusals but sets no ceiling on

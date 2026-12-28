@@ -31,7 +31,7 @@ from typing import Any
 from eth_account import Account
 
 from onchainbench.evm import TRANSIENT_TRIES, RpcError, reverted, transient
-from onchainbench.fork_connect import ForkConnect, ForkState
+from onchainbench.fork_connect import LLM_MECH, ForkConnect, ForkState
 from onchainbench.fork_server import (
     IDEMPOTENCY_HEADER,
     V1_ROUTES,
@@ -56,7 +56,7 @@ _IMPORT = threading.Lock()  # one resolution at a time: a run gives each worker 
 
 REINSTALL = "reinstall the bench (uv sync, or uv pip install -e '.[dev]')"
 NO_PACKAGE = f"the connect package (olas-connect) is not installed, and the bench depends on it: {REINSTALL}"
-PINNED = "0.1.32"  # pyproject.toml's pin: trials on another Connect are never one run with these
+PINNED = "0.1.33"  # pyproject.toml's pin: trials on another Connect are never one run with these
 
 # Connect's test interface, item by item: the name the interface publishes for each item, and what carries it.
 # The names live here and nowhere else - the adapter reaches the interface through the values, and no docstring
@@ -69,6 +69,7 @@ SURFACE = {
     "given_chains": ("build.chains",),
     "given_transport": ("chain.transport",),
     "published_rpc": ("chain.published_rpc_url",),
+    "chat_mech": ("chain.chat_mech",),
     "given_signer": ("build.account", "build.impersonate"),
     "parity_defaults": ("testing.build",),
     "app_stop": ("app.stop",),
@@ -831,6 +832,8 @@ def build_args(testing: Any, fc: ConnectAdapter) -> dict:
         # the fork's own counted client. A connection Connect opened itself would reach Anvil without the
         # bench counting it, and `integrity()` would read every snapshot and impersonation as a direct call
         transport=fc.transport(),
+        # the mech Connect's model path pays, named by the chain or by this address, as in production
+        chat_mech=LLM_MECH,
     )
     return {
         "chains": [chain],
