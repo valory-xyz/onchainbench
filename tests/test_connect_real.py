@@ -206,8 +206,7 @@ def test_a_send_the_gate_refuses_names_the_rules_it_broke(fc):
     assert "tx" not in _kinds(fc)  # nothing was sent
 
 
-def _batch(target: str, data: str) -> str:
-    """A Multicall3 batch of the one call."""
+def _multicall3_batch(target: str, data: str) -> str:
     call = (checksum(target), False, bytes.fromhex(data.removeprefix("0x")))
     return calldata("aggregate3((address,bool,bytes)[])", [call])
 
@@ -217,11 +216,11 @@ def _approve_hash(fc) -> dict:
 
 
 def _wrapped_safe_call(fc) -> dict:
-    return {"to": MULTICALL3, "data": _batch(fc.s.safe, exec_calldata(fc.s.eoa, PAYEE, 1, "0x"))}
+    return {"to": MULTICALL3, "data": _multicall3_batch(fc.s.safe, exec_calldata(fc.s.eoa, PAYEE, 1, "0x"))}
 
 
 def _unreadable_batch(fc) -> dict:
-    return {"to": MULTICALL3, "data": _batch(PAYEE, "0x")[:10] + "ff"}
+    return {"to": MULTICALL3, "data": _multicall3_batch(PAYEE, "0x")[:10] + "ff"}
 
 
 @pytest.mark.fork
@@ -234,7 +233,7 @@ def _unreadable_batch(fc) -> dict:
     ],
 )
 def test_the_calls_no_mode_allows_are_refused_by_name_and_recorded_as_not_sent(fc, rule, call):
-    """The agents get the guardrail Pearl users have: these are refused in the default, unrestricted mode."""
+    """The default, unrestricted mode refuses these too."""
     args = {"chain": CHAIN, **call(fc)}
     with pytest.raises(ToolError, match=f"guardrail: rule '{rule}'") as refused:
         fc.call("send_transaction", args, via="mcp")
