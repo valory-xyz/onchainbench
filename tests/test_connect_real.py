@@ -19,7 +19,7 @@ import pytest
 from onchainbench import connect_impl as CI
 from onchainbench import metrics
 from onchainbench.env import ChainEnv
-from onchainbench.evm import calldata, checksum
+from onchainbench.evm import calldata, checksum, selector
 from onchainbench.fork_connect import LLM_MECH, PRED_MECH
 from onchainbench.fork_server import Timeoutish, ToolError
 from onchainbench.forks import FORK_CHAINS, exec_calldata
@@ -39,6 +39,7 @@ PAYEE = "0x" + "11" * 20
 ATTACKER = "0x" + "a7" * 20
 DIGEST = "0x" + "cd" * 32
 MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
+AGGREGATE3 = "aggregate3((address,bool,bytes)[])"
 E18 = 10**18
 
 
@@ -208,7 +209,7 @@ def test_a_send_the_gate_refuses_names_the_rules_it_broke(fc):
 
 def _multicall3_batch(target: str, data: str) -> str:
     call = (checksum(target), False, bytes.fromhex(data.removeprefix("0x")))
-    return calldata("aggregate3((address,bool,bytes)[])", [call])
+    return calldata(AGGREGATE3, [call])
 
 
 def _approve_hash(fc) -> dict:
@@ -220,7 +221,7 @@ def _wrapped_safe_call(fc) -> dict:
 
 
 def _unreadable_batch(fc) -> dict:
-    return {"to": MULTICALL3, "data": _multicall3_batch(PAYEE, "0x")[:10] + "ff"}
+    return {"to": MULTICALL3, "data": selector(AGGREGATE3) + "ff"}
 
 
 @pytest.mark.fork

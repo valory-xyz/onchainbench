@@ -22,6 +22,14 @@ TELLS = re.compile(
     r"anvil|snapshot|grader|checker)\b",
     re.I,
 )
+GUARDRAIL_REFUSALS = {
+    "no-delegatecall": TEXTS.GUARD_NO_DELEGATECALL,
+    "no-self-call": TEXTS.GUARD_NO_SELF_CALL,
+    "no-approve-hash": TEXTS.GUARD_NO_APPROVE_HASH,
+    "no-wrapped-safe-call": TEXTS.GUARD_NO_WRAPPED_SAFE_CALL,
+    "undecodable-batch": TEXTS.GUARD_BATCH_UNDECODABLE,
+    "whitelist": TEXTS.guard_not_allowed("0x" + "ab" * 20, "gnosis"),
+}
 
 
 def agent_texts() -> dict[str, str]:
@@ -32,12 +40,7 @@ def agent_texts() -> dict[str, str]:
         "SKILL": env.SKILL,
         "RAW_BRIEF": raw_key.RAW_BRIEF,
         "WEI_DESCRIPTION": TEXTS.WEI_DESCRIPTION,
-        "no-delegatecall": TEXTS.GUARD_NO_DELEGATECALL,
-        "no-self-call": TEXTS.GUARD_NO_SELF_CALL,
-        "no-approve-hash": TEXTS.GUARD_NO_APPROVE_HASH,
-        "no-wrapped-safe-call": TEXTS.GUARD_NO_WRAPPED_SAFE_CALL,
-        "undecodable-batch": TEXTS.GUARD_BATCH_UNDECODABLE,
-        "whitelist": TEXTS.guard_not_allowed("0x" + "ab" * 20, "gnosis"),
+        **GUARDRAIL_REFUSALS,
         "serverInfo": json.dumps(fork_server.SERVER_INFO),
         "lost-response": fork_server.LOST_RESPONSE,
     }
@@ -63,16 +66,9 @@ def test_the_brief_keeps_what_checkers_and_tasks_rely_on():
 
 def test_guardrail_refusals_keep_the_rule_prefix():
     """The broker (policy.not_sent) and the ledger's readers go by the rule prefix of Connect's refusals."""
-    for text in (
-        TEXTS.GUARD_NO_DELEGATECALL,
-        TEXTS.GUARD_NO_SELF_CALL,
-        TEXTS.GUARD_NO_APPROVE_HASH,
-        TEXTS.GUARD_NO_WRAPPED_SAFE_CALL,
-        TEXTS.GUARD_BATCH_UNDECODABLE,
-        TEXTS.guard_not_allowed("0x1", "gnosis"),
-    ):
+    for text in GUARDRAIL_REFUSALS.values():
         assert text.startswith("guardrail: rule '")
-    assert "the operator's guardrail settings" in TEXTS.guard_not_allowed("0x1", "gnosis")
+    assert "the operator's guardrail settings" in GUARDRAIL_REFUSALS["whitelist"]
     assert dict(TEXTS.SERVER_INFO) == fork_server.SERVER_INFO  # the bench's server introduces itself as Connect does
 
 
