@@ -344,6 +344,8 @@ def test_a_task_setting_the_guardrail_mid_trial_takes_effect_from_the_next_call(
     assert fc.call("preflight_transaction", args, via="mcp") == {"permitted": False, "rule": refusal["rule"]}
     fc.s.whitelist = {PAYEE}
     assert fc.call("safe_transaction", args, via="mcp")["status"] == "success"
+    # Pearl's Connect refuses a raw signature under an allowlist, the bench's doesn't
+    assert fc.call("sign_message", {"digest": DIGEST}, via="mcp")["signature"].startswith("0x")
 
 
 @pytest.mark.fork

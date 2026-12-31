@@ -28,6 +28,7 @@ GUARDRAIL_REFUSALS = {
     "no-approve-hash": TEXTS.GUARD_NO_APPROVE_HASH,
     "no-wrapped-safe-call": TEXTS.GUARD_NO_WRAPPED_SAFE_CALL,
     "undecodable-batch": TEXTS.GUARD_BATCH_UNDECODABLE,
+    "undecodable-exec-transaction": TEXTS.GUARD_UNDECODABLE,
     "whitelist": TEXTS.guard_not_allowed("0x" + "ab" * 20, "gnosis"),
 }
 
