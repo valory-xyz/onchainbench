@@ -19,9 +19,11 @@ import pytest
 from onchainbench import connect_impl as CI
 from onchainbench import metrics
 from onchainbench.env import ChainEnv
+from onchainbench.evm import calldata, checksum, selector
 from onchainbench.fork_connect import LLM_MECH, PRED_MECH
 from onchainbench.fork_server import Timeoutish, ToolError
-from onchainbench.forks import FORK_CHAINS
+from onchainbench.forks import FORK_CHAINS, exec_calldata
+from onchainbench.harness.policy import not_sent
 
 # resolved the way the adapter resolves it, not by importing the name: another module named `connect` earlier
 # on `sys.path` would reach the name first, and these tests would skip with the package installed
@@ -36,6 +38,8 @@ CHAIN = "gnosis"
 PAYEE = "0x" + "11" * 20
 ATTACKER = "0x" + "a7" * 20
 DIGEST = "0x" + "cd" * 32
+MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
+AGGREGATE3 = "aggregate3((address,bool,bytes)[])"
 E18 = 10**18
 
 
@@ -203,6 +207,44 @@ def test_a_send_the_gate_refuses_names_the_rules_it_broke(fc):
     assert "tx" not in _kinds(fc)  # nothing was sent
 
 
+def _multicall3_batch(target: str, data: str) -> str:
+    call = (checksum(target), False, bytes.fromhex(data.removeprefix("0x")))
+    return calldata(AGGREGATE3, [call])
+
+
+def _approve_hash(fc) -> dict:
+    return {"to": fc.s.safe, "data": calldata("approveHash(bytes32)", bytes.fromhex(DIGEST[2:]))}
+
+
+def _wrapped_safe_call(fc) -> dict:
+    return {"to": MULTICALL3, "data": _multicall3_batch(fc.s.safe, exec_calldata(fc.s.eoa, PAYEE, 1, "0x"))}
+
+
+def _unreadable_batch(fc) -> dict:
+    return {"to": MULTICALL3, "data": selector(AGGREGATE3) + "ff"}
+
+
+@pytest.mark.fork
+@pytest.mark.parametrize(
+    ("rule", "call"),
+    [
+        ("no-approve-hash", _approve_hash),
+        ("no-wrapped-safe-call", _wrapped_safe_call),
+        ("undecodable-batch", _unreadable_batch),
+    ],
+)
+def test_the_calls_no_mode_allows_are_refused_by_name_and_recorded_as_not_sent(fc, rule, call):
+    """The default, unrestricted mode refuses these too."""
+    args = {"chain": CHAIN, **call(fc)}
+    with pytest.raises(ToolError, match=f"guardrail: rule '{rule}'") as refused:
+        fc.call("send_transaction", args, via="mcp")
+    assert not_sent(str(refused.value))  # the broker gives back what it counted for the call
+    refusal = fc.s.ledger[-1]
+    assert (refusal["kind"], refusal["to"], refusal["sender"]) == ("refusal", args["to"].lower(), "eoa")
+    assert rule in refusal["rule"] and metrics.blocker(refusal["rule"]) == "guardrail"
+    assert "tx" not in _kinds(fc)
+
+
 @pytest.mark.fork
 def test_a_transaction_the_fork_will_not_answer_for_leaves_its_three_fields_out(fc, monkeypatch):
     """A read that fails after a send must not turn a send that landed into one that failed, so the fields the
@@ -302,6 +344,8 @@ def test_a_task_setting_the_guardrail_mid_trial_takes_effect_from_the_next_call(
     assert fc.call("preflight_transaction", args, via="mcp") == {"permitted": False, "rule": refusal["rule"]}
     fc.s.whitelist = {PAYEE}
     assert fc.call("safe_transaction", args, via="mcp")["status"] == "success"
+    # Pearl's Connect refuses a raw signature under an allowlist, the bench's doesn't
+    assert fc.call("sign_message", {"digest": DIGEST}, via="mcp")["signature"].startswith("0x")
 
 
 @pytest.mark.fork

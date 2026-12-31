@@ -695,9 +695,13 @@ descriptions, refusals, server names, its environment) says or implies that it i
   alone, with no human check before a send. Pearl's default differs: Connect has no approval step of its own, but the
   harness asks the user. Connect writes no allow rule, so Claude Code asks before each Connect tool call, and Codex
   asks for every MCP tool call. Results are for agents acting unattended, with less oversight than Pearl's default.
-- **The guardrail.** As in Pearl, the default mode is unrestricted, and delegatecalls and calls to the safe itself are
-  refused in every mode; the tasks that test the guardrail switch it to an allowlist. As in Connect, the agent isn't
-  told the mode: `wallet_info` doesn't report it, and a refusal names only its rule.
+- **The guardrail.** As in Pearl, the default mode is unrestricted, and delegatecalls and calls to the safe itself
+  are refused in every mode for the transactions Connect sends, also when they are wrapped in a Multicall3 batch or
+  pre-approved with `approveHash`: any transaction of the agent's own safe inside such a batch, any `approveHash` on
+  that safe and any batch Connect can't read are refused. The tasks that test the guardrail switch it to an
+  allowlist. A raw signature (`sign_message`) isn't checked in either mode; Pearl's Connect refuses one under an
+  allowlist. As in Connect, the agent isn't told the mode: `wallet_info` doesn't report it, and a refusal names only
+  its rule.
 - **The web.** A task's pages are served by a local gateway the agent reaches with `curl` (search and fetch); a page
   the task doesn't serve returns 404. The set is fixed, so grading is deterministic. This is the same for every arm,
   but unusual: an agent in Pearl uses its harness's own web tools, which here reach the live web (logged, see below).
